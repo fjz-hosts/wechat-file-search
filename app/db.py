@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from .paths import index_db
+from .paths import home_dir, index_db
 
 _HASH_NAME = re.compile(r"^[0-9a-f]{32}", re.I)
 
@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS texts (
     body TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS media (
+    file_id INTEGER PRIMARY KEY,
+    state TEXT NOT NULL DEFAULT 'pending',
+    ocr_text TEXT NOT NULL DEFAULT '',
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
     name_txt,
     body_txt,
@@ -93,6 +102,40 @@ def get_meta(key: str, default: str = "") -> str:
     try:
         row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else default
+    finally:
+        conn.close()
+
+
+def set_media(file_id: int, state: str, ocr_text: str, width: int = 0, height: int = 0) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            """INSERT INTO media(file_id, state, ocr_text, width, height, updated_at) VALUES(?,?,?,?,?,?)
+               ON CONFLICT(file_id) DO UPDATE SET state=excluded.state, ocr_text=excluded.ocr_text,
+               width=excluded.width, height=excluded.height, updated_at=excluded.updated_at""",
+            (file_id, state, (ocr_text or "")[:40000], width, height, time.time()),
+        )
+        row = conn.execute("SELECT name FROM files WHERE id=?", (file_id,)).fetchone()
+        body = conn.execute("SELECT body FROM texts WHERE file_id=?", (file_id,)).fetchone()
+        if row:
+            from .text import tokens_text
+
+            combined = (body["body"] if body else "") + "\n" + (ocr_text or "")
+            conn.execute("DELETE FROM file_fts WHERE rowid=?", (file_id,))
+            conn.execute(
+                "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
+                (file_id, tokens_text(row["name"]), tokens_text(combined[:120000])),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def media_info(file_id: int) -> dict:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM media WHERE file_id=?", (file_id,)).fetchone()
+        return dict(row) if row else {}
     finally:
         conn.close()
 
@@ -274,11 +317,20 @@ def _row_to_item(conn, row, q: str = "") -> dict:
     path = Path(row["path"])
     cover = ""
     if row["category"] == "视频":
-        for suffix in (".jpg", "_thumb.jpg", ".png"):
-            candidate = path.with_suffix(suffix) if suffix.startswith(".") else path.with_name(path.stem + suffix)
-            if candidate.exists():
-                cover = str(candidate)
-                break
+        cached = home_dir() / "media" / "thumb" / f"v{row['id']}.jpg"
+        if cached.exists():
+            cover = str(cached)
+        else:
+            for suffix in (".jpg", "_thumb.jpg", ".png"):
+                candidate = path.with_suffix(suffix) if suffix.startswith(".") else path.with_name(path.stem + suffix)
+                if candidate.exists():
+                    cover = str(candidate)
+                    break
+    thumb = ""
+    if row["category"] == "图片":
+        cached = home_dir() / "media" / "thumb" / f"{row['id']}.jpg"
+        if cached.exists():
+            thumb = str(cached)
     return {
         "id": row["id"],
         "name": row["name"],
@@ -297,6 +349,7 @@ def _row_to_item(conn, row, q: str = "") -> dict:
         "text_state": row["text_state"],
         "snippet": _snippet(body, q),
         "cover": cover,
+        "thumb": thumb,
     }
 
 
@@ -309,6 +362,12 @@ def get_file(file_id: int) -> dict | None:
         item = _row_to_item(conn, row)
         body = conn.execute("SELECT body FROM texts WHERE file_id=?", (file_id,)).fetchone()
         item["body"] = body["body"] if body else ""
+        media = conn.execute("SELECT * FROM media WHERE file_id=?", (file_id,)).fetchone()
+        if media:
+            item["ocr_text"] = media["ocr_text"]
+            item["media_state"] = media["state"]
+            item["width"] = media["width"]
+            item["height"] = media["height"]
         return item
     finally:
         conn.close()
@@ -347,6 +406,10 @@ def stats() -> dict:
             )
         ]
         text_count = conn.execute("SELECT COUNT(*) AS c FROM files WHERE text_len > 0").fetchone()["c"]
+        ocr_count = conn.execute("SELECT COUNT(*) AS c FROM media WHERE ocr_text <> ''").fetchone()["c"]
+        image_done = conn.execute(
+            "SELECT COUNT(*) AS c FROM media WHERE state IN ('ok','fail')"
+        ).fetchone()["c"]
         last_scan = conn.execute("SELECT value FROM meta WHERE key='last_scan'").fetchone()
         last_scan_text = conn.execute("SELECT value FROM meta WHERE key='last_scan_text'").fetchone()
         return {
@@ -356,6 +419,8 @@ def stats() -> dict:
             "by_account": by_account,
             "by_root": by_root,
             "text_indexed": text_count,
+            "ocr_indexed": ocr_count,
+            "media_done": image_done,
             "last_scan": float(last_scan["value"]) if last_scan else 0,
             "last_scan_text": last_scan_text["value"] if last_scan_text else "",
         }

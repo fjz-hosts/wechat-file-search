@@ -1,7 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
+
 datas = [("app/static", "app/static")]
 binaries = []
-hiddenimports = ["pymupdf"]
+hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES"]
+for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",
+            "winrt.windows.storage", "winrt.windows.storage.streams",
+            "winrt.windows.foundation", "winrt.windows.globalization"):
+    try:
+        hiddenimports += collect_submodules(pkg)
+    except Exception:
+        pass
 
 a = Analysis(
     ["desktop/launcher.py"],

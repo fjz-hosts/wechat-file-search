@@ -1,7 +1,7 @@
 {
   "name": "wechat-file-search",
   "productName": "微信附件检索",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "微信附件与聊天记录本地检索工具（Windows 桌面端）",
   "author": {
     "name": "fjz"

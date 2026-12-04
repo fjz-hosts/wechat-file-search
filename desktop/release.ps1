@@ -70,6 +70,12 @@ $vi = [regex]::Replace($vi, "'FileVersion', '[^']*'", "'FileVersion', '$version.
 $vi = [regex]::Replace($vi, "'ProductVersion', '[^']*'", "'ProductVersion', '$version.0'")
 [System.IO.File]::WriteAllText($viPath, $vi, $utf8)
 
+# app/__init__.py 版本号同步（界面与 API 都读这里）
+$initPath = "app/__init__.py"
+$init = [System.IO.File]::ReadAllText($initPath, [System.Text.Encoding]::UTF8)
+$init = [regex]::Replace($init, '__version__ = "[^"]*"', "__version__ = `"$version`"")
+[System.IO.File]::WriteAllText($initPath, $init, $utf8)
+
 # ---- 2. 打包 ----
 if (-not $SkipBuild) {
     $args = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "desktop\build.ps1")
