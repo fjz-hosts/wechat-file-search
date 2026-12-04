@@ -1,4 +1,4 @@
-﻿# 把安装包发布到 GitHub Releases（自动更新靠它）
+# 把安装包发布到 GitHub Releases（自动更新靠它）
 # 前置：安装 GitHub CLI 并登录一次（gh auth login）
 # 用法：powershell -ExecutionPolicy Bypass -File desktop\publish.ps1 -Repo fjz-hosts/wechat-file-search
 param(
@@ -18,7 +18,7 @@ $tag = "v$version"
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $gh) { throw "未找到 gh。请先安装 GitHub CLI 并执行 gh auth login。" }
 
-$setup = "release/wechat-file-search-Setup-$version.exe"
+$setup = "release/WeSeek-Setup-$version.exe"
 $latest = "release/latest.yml"
 if (-not (Test-Path $setup)) { throw "找不到安装包：$setup（先运行 desktop\build.ps1）" }
 if (-not (Test-Path $latest)) { throw "找不到更新清单：$latest（electron-builder 会生成）" }
@@ -29,7 +29,7 @@ if (Test-Path $blockmap) { $files += $blockmap }
 
 if (-not $Notes) {
     $Notes = @"
-微信附件检索 v$version
+WeSeek v$version
 
 - 一期：文件索引底座（自动探测 / 扫描 / 中文全文检索 / 重复文件 / 导出）
 - 安装后程序会在启动时自动检查更新
@@ -46,7 +46,7 @@ if ($releaseExists) {
 } else {
     $extra = @()
     if ($Draft) { $extra += "--draft" }
-    & gh release create $tag @files --repo $Repo --title "微信附件检索 $version" --notes $Notes @extra
+    & gh release create $tag @files --repo $Repo --title "WeSeek $version" --notes $Notes @extra
 }
 $code = $LASTEXITCODE
 $ErrorActionPreference = $prevEap

@@ -157,7 +157,7 @@ def find_image_key(sample_dat: Path, process_names=("Weixin.exe", "WeChat.exe"))
                 capture_output=True,
                 text=True,
                 timeout=10,
-            ).stdout
+            ).stdout or ""
         except Exception:
             continue
         for line in out.splitlines():

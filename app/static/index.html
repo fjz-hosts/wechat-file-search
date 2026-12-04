@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>微信附件检索</title>
+<title>WeSeek</title>
 <link rel="stylesheet" href="/app.css" />
 <script>
 window.addEventListener('error', (e) => { document.title = 'ERR: ' + e.message + ' @' + e.filename + ':' + e.lineno })
@@ -40,7 +40,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <svg viewBox="0 0 40 40"><path d="M12 27.5c-3.6 0-6.5-2.6-6.5-5.8 0-3 2.5-5.5 5.7-5.8.8-4 4.4-7 8.9-7 4 0 7.4 2.3 8.6 5.6.6-.1 1.2-.2 1.8-.2 3.6 0 6.5 2.6 6.5 5.8S34 26 30.5 26H28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M14 28.5v6l6-3.5 6 3.5v-6" fill="currentColor" opacity=".18"/><path d="M14 28.5v6l6-3.5 6 3.5v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>
       </div>
       <div class="brand-text">
-        <strong>微信附件检索</strong>
+        <strong>WeSeek</strong>
         <span>本地只读 · 不联网</span>
       </div>
     </div>
@@ -202,6 +202,8 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <p class="sub" id="dupeSub">按「大小 + 前 1MB 指纹」识别，同一文件换目录也能认出来</p>
         </div>
         <button class="btn ghost" id="refreshDupes"><svg><use href="#i-refresh"/></svg>重新识别</button>
+        <button class="btn ghost" id="verifyDupes"><svg><use href="#i-check"/></svg>逐字节校验</button>
+        <button class="btn primary" id="cleanDupes" disabled>一键清理重复</button>
       </div>
       <div class="dupe-summary" id="dupeSummary"></div>
       <div class="dupe-list" id="dupeList"></div>
@@ -279,17 +281,42 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <div class="setting-row">
           <div>
             <strong>立即识别</strong>
-            <p id="enrichStatus">解密图片、生成缩略图与视频封面</p>
+            <p id="enrichStatus">解密图片、生成缩略图与视频封面（视频封面用系统自带解码，无需另装 ffmpeg）</p>
           </div>
           <button class="btn ghost sm" id="enrichBtn">开始识别</button>
         </div>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>关于</h2><span class="muted" id="aboutVersion">v1.0.0</span></div>
+        <div class="panel-head"><h2>清理维护</h2><span class="tag muted-tag">删除走回收站</span></div>
         <div class="setting-row">
           <div>
-            <strong>微信附件检索</strong>
+            <strong>零字节文件</strong>
+            <p id="zeroInfo">正在统计…</p>
+          </div>
+          <button class="btn ghost sm" id="cleanZeroBtn">清理</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>一年以上未动的大文件（≥300 MB）</strong>
+            <p id="oldInfo">正在统计…</p>
+          </div>
+          <button class="btn ghost sm" id="cleanOldBtn">清理</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>缩略图与临时缓存</strong>
+            <p id="cacheInfo">正在统计…</p>
+          </div>
+          <button class="btn ghost sm" id="cleanCacheBtn">清理</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>关于</h2><span class="muted" id="aboutVersion">v1.2.0</span></div>
+        <div class="setting-row">
+          <div>
+            <strong>WeSeek</strong>
             <p>纯本地、只读、默认不联网；不上传任何文件与聊天记录。</p>
           </div>
           <button class="btn ghost sm" id="checkUpdateBtn2">检查更新</button>

@@ -428,6 +428,32 @@ def stats() -> dict:
         conn.close()
 
 
+def remove_files(ids: list[int]) -> None:
+    if not ids:
+        return
+    conn = connect()
+    try:
+        marks = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM texts WHERE file_id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM media WHERE file_id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def files_where(where: str, limit: int = 200) -> list[dict]:
+    conn = connect()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM files WHERE {where} ORDER BY size DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [_row_to_item(conn, r) for r in rows]
+    finally:
+        conn.close()
+
+
 def duplicates(limit: int = 200) -> dict:
     conn = connect()
     try:

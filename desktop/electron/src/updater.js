@@ -95,7 +95,7 @@ class UpdateManager {
       const mb = ((progress?.transferred || 0) / 1048576).toFixed(1)
       this.setState({ status: 'downloading', percent: pct, message: `正在下载 ${pct}%` })
       this._progress(Math.max(0.01, pct / 100))
-      this._title(`微信附件检索 · 正在下载更新 ${pct}%`)
+      this._title(`WeSeek · 正在下载更新 ${pct}%`)
       if (this._lastLoggedPercent === undefined || pct - this._lastLoggedPercent >= 10) {
         this._lastLoggedPercent = pct
         this.deps.log(`[更新] 下载进度 ${pct}%（${mb} MB）`)
@@ -241,7 +241,7 @@ class UpdateManager {
     const options = {
       type: 'info',
       title: '发现新版本',
-      message: `微信附件检索 v${version} 已下载完成`,
+      message: `WeSeek v${version} 已下载完成`,
       detail: '重启程序即可完成更新，本地索引与设置不会丢失。选择「稍后」会在下次退出时自动安装。',
       buttons: ['立即重启安装', '稍后'],
       defaultId: 0,

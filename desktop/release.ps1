@@ -1,4 +1,4 @@
-﻿# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
+# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
 #
 # 用法（项目根目录）：
 #   powershell -ExecutionPolicy Bypass -File desktop\release.ps1
@@ -28,7 +28,7 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 $FeedUrl = "https://gh-proxy.com/https://github.com/$Repo/releases/latest/download/"
 
 Write-Host "=============================================="
-Write-Host " 微信附件检索 · 发版  $Repo"
+Write-Host " WeSeek · 发版  $Repo"
 Write-Host "=============================================="
 
 # ---- 1. 版本号 ----
@@ -86,7 +86,7 @@ if (-not $SkipBuild) {
 
 # ---- 3. 校验 latest.yml（保留相对文件名，客户端可自由切换镜像）----
 $ymlPath = "release/latest.yml"
-$exeName = "wechat-file-search-Setup-$version.exe"
+$exeName = "WeSeek-Setup-$version.exe"
 $yml = [System.IO.File]::ReadAllText($ymlPath, [System.Text.Encoding]::UTF8)
 if ($yml -notmatch [regex]::Escape($exeName)) { throw "latest.yml 与安装包版本不一致：$ymlPath" }
 if ($yml -match "(?m)^path:\s*https?://") {
@@ -96,7 +96,7 @@ if ($yml -match "(?m)^path:\s*https?://") {
     [System.IO.File]::WriteAllText($ymlPath, $yml, $utf8)
 }
 
-$setup = "release/wechat-file-search-Setup-$version.exe"
+$setup = "release/WeSeek-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "找不到安装包 $setup" }
 Write-Host ("安装包：{0}  {1} MB" -f $setup, [math]::Round((Get-Item $setup).Length / 1MB, 1))
 
