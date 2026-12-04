@@ -13,7 +13,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, db, detect, paths, scanner, settings
+from . import __version__, db, detect, enrich, imagecrypt, paths, scanner, settings
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -76,7 +76,44 @@ class Api:
         data["home"] = str(paths.home_dir())
         data["timeline"] = db.timeline()
         data["progress"] = scanner.job().snapshot()
+        data["enrich"] = enrich.job().snapshot()
+        data["key"] = self.key_status()
         return data
+
+    def selftest(self) -> dict:
+        import shutil
+        result: dict[str, object] = {"version": __version__}
+        try:
+            import Crypto  # noqa: F401
+            from Crypto.Cipher import AES  # noqa: F401
+            result["crypto"] = True
+        except Exception as exc:
+            result["crypto"] = f"缺少：{exc}"
+        try:
+            from PIL import Image  # noqa: F401
+            result["pillow"] = True
+        except Exception as exc:
+            result["pillow"] = f"缺少：{exc}"
+        try:
+            import pymupdf  # noqa: F401
+            result["pymupdf"] = True
+        except Exception as exc:
+            result["pymupdf"] = f"缺少：{exc}"
+        try:
+            import asyncio
+
+            from winrt.windows.globalization import Language
+            from winrt.windows.media.ocr import OcrEngine
+
+            async def _probe():
+                return OcrEngine.try_create_from_language(Language("zh-Hans-CN"))
+
+            engine = asyncio.run(_probe())
+            result["ocr"] = bool(engine)
+        except Exception as exc:
+            result["ocr"] = f"不可用：{exc}"
+        result["ffmpeg"] = shutil.which("ffmpeg") or ""
+        return result
 
     def roots(self) -> dict:
         roots = detect.discover()
@@ -117,16 +154,77 @@ class Api:
         item = db.get_file(file_id)
         if not item:
             return None
-        path = item.get("cover") or item["path"]
-        suffix = Path(path).suffix.lower()
-        if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}:
+        candidates = [item.get("thumb"), item.get("cover")]
+        if item.get("category") == "文档":
+            candidates.append(item["path"])
+        for candidate in candidates:
+            if not candidate:
+                continue
+            suffix = Path(candidate).suffix.lower()
+            if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}:
+                continue
+            try:
+                data = Path(candidate).read_bytes()
+            except Exception:
+                continue
+            ctype = mimetypes.guess_type(candidate)[0] or "image/jpeg"
+            return data, ctype
+        return None
+
+    def media_orig(self, query: dict) -> tuple[bytes, str] | None:
+        file_id = _safe_int(query.get("id", [""])[0])
+        item = db.get_file(file_id)
+        if not item or item.get("category") != "图片":
             return None
+        cached = enrich.full_path(file_id)
+        if not cached.exists():
+            key_hex = str(settings.load().get("image_key") or "")
+            key = bytes.fromhex(key_hex) if len(key_hex) == 32 else None
+            try:
+                image, _ = imagecrypt.decode(Path(item["path"]).read_bytes(), key)
+                cached.parent.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(image)
+            except Exception:
+                return None
+        return cached.read_bytes(), "image/jpeg"
+
+    def key_status(self) -> dict:
+        conf = settings.load()
+        key = str(conf.get("image_key") or "")
+        return {"ok": True, "has_key": len(key) == 32, "masked": f"{key[:4]}…{key[-4:]}" if len(key) == 32 else "", "ocr": bool(conf.get("ocr_enabled"))}
+
+    def key_extract(self) -> dict:
+        conn = db.connect()
         try:
-            data = Path(path).read_bytes()
-        except Exception:
-            return None
-        ctype = mimetypes.guess_type(path)[0] or "image/jpeg"
-        return data, ctype
+            row = conn.execute("SELECT path FROM files WHERE category='图片' ORDER BY mtime DESC LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return {"ok": False, "message": "索引里还没有图片，先扫描一次"}
+        try:
+            key = imagecrypt.find_image_key(Path(row["path"]))
+        except Exception as exc:
+            return {"ok": False, "message": f"读取密钥失败：{exc}"}
+        if not key:
+            return {
+                "ok": False,
+                "message": "没有在微信进程里找到密钥。请先打开微信 → 进入任意聊天 → 查看两张图片，再回来提取。",
+            }
+        settings.save({"image_key": key.hex()})
+        enrich.job().start()
+        return {"ok": True, "masked": f"{key.hex()[:4]}…{key.hex()[-4:]}"}
+
+    def set_key(self, body: dict) -> dict:
+        key = str(body.get("key") or "").strip().replace(" ", "")
+        if len(key) != 32 or any(c not in "0123456789abcdefABCDEF" for c in key):
+            return {"ok": False, "message": "密钥需为 32 位十六进制字符"}
+        settings.save({"image_key": key.lower()})
+        return {"ok": True, "masked": key[:4] + "…" + key[-2:]}
+
+    def enrich_start(self, body: dict | None = None) -> dict:
+        try_key = True if body is None else bool(body.get("try_key", True))
+        return enrich.job().start(try_key=try_key)
+
 
     # ----------------------------------------------------------------- POST
     def scan_start(self, body: dict) -> dict:
@@ -276,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.health())
             if route == "/api/stats":
                 return self._json(api.stats())
+            if route == "/api/selftest":
+                return self._json(api.selftest())
             if route == "/api/roots":
                 return self._json(api.roots())
             if route == "/api/search":
@@ -286,10 +386,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.duplicates())
             if route == "/api/progress":
                 return self._json(scanner.job().snapshot())
+            if route == "/api/enrich/progress":
+                return self._json(enrich.job().snapshot())
+            if route == "/api/key":
+                return self._json(api.key_status())
             if route == "/api/settings":
                 return self._json({"settings": settings.load(), "home": str(paths.home_dir())})
             if route == "/api/preview":
                 found = api.preview(query)
+                if not found:
+                    return self._send(404, b"", "image/jpeg")
+                data, ctype = found
+                return self._send(200, data, ctype)
+            if route == "/api/media/orig":
+                found = api.media_orig(query)
                 if not found:
                     return self._send(404, b"", "image/jpeg")
                 data, ctype = found
@@ -322,6 +432,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/export": lambda: api.export(body),
             "/api/settings": lambda: api.save_settings(body),
             "/api/rescan": lambda: api.rescan_root(body),
+            "/api/enrich/start": lambda: api.enrich_start(body),
+            "/api/key/extract": api.key_extract,
+            "/api/key": lambda: api.set_key(body),
             "/api/shutdown": lambda: {"ok": True},
         }
         handler = handlers.get(route)
@@ -338,9 +451,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": f"操作失败：{exc}"}, 500)
 
 
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = False
+
+
 def serve(port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
     api = Api()
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd = _Server((host, port), Handler)
     httpd.daemon_threads = True
     httpd.api = api  # type: ignore[attr-defined]
     return httpd

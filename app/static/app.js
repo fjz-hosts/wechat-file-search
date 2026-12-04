@@ -167,6 +167,7 @@ async function loadStats() {
   renderTypeBars(data.by_category || [])
   renderTimeline(data.timeline || [])
   renderRoots(data.by_root || [])
+  renderMediaStatus(data)
   loadRecent()
   updateStatus()
 }
@@ -329,8 +330,11 @@ function renderResults() {
       const isSelected = selected.has(item.id)
       const badges = []
       if (item.has_text) badges.push('<span class="tag green">正文已索引</span>')
-      else if (item.category === '图片') badges.push('<span class="tag muted-tag">图片内容不可读</span>')
-      else if (item.category === '视频') badges.push('<span class="tag muted-tag">封面可预览</span>')
+      if (item.category === '图片') {
+        if (item.thumb) badges.push('<span class="tag green">已解密</span>')
+        else badges.push('<span class="tag muted-tag">待识别</span>')
+      }
+      if (item.category === '视频' && item.cover) badges.push('<span class="tag muted-tag">封面可预览</span>')
       const meta = [
         `<span class="tag">${esc(item.category)}</span>`,
         ...badges,
@@ -342,12 +346,14 @@ function renderResults() {
       ].join('')
       const snippet = item.snippet
         ? `<div class="result-snippet">${highlight(item.snippet, q)}</div>`
-        : item.category === '图片'
-          ? `<div class="result-snippet">图片为加密容器，一期仅索引文件名、大小、时间与来源</div>`
+        : item.category === '图片' && !item.thumb
+          ? `<div class="result-snippet">图片已加密，识别后可预览并搜索图片文字</div>`
           : ''
-      const cover = item.cover
+      const cover = item.thumb
         ? `<img src="/api/preview?id=${item.id}" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:10px" />`
-        : ''
+        : item.cover
+          ? `<img src="/api/preview?id=${item.id}" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:10px" />`
+          : ''
       return `
         <div class="result-card ${isSelected ? 'selected' : ''}" data-id="${item.id}">
           <button class="check" data-check="${item.id}" aria-label="选择">${icon('i-check')}</button>
@@ -437,8 +443,17 @@ async function openDetail(id) {
   preview.style.display = ''
   if (data.cover) {
     preview.innerHTML = `<img src="/api/preview?id=${data.id}" alt="视频封面" />`
+  } else if (data.category === '图片' && data.thumb) {
+    preview.innerHTML = `<img src="/api/media/orig?id=${data.id}" alt="图片预览" />`
   } else if (data.category === '图片') {
-    preview.innerHTML = `<div style="text-align:center;padding:20px">${icon('i-image')}<div style="font-size:12px;margin-top:8px;color:#8a968f">图片为加密容器，一期暂不解码</div></div>`
+    const needKey = data.media_state === 'need_key' || !data.media_state
+    preview.innerHTML = `<div style="text-align:center;padding:18px">
+      ${icon('i-image')}
+      <div style="font-size:12.5px;margin-top:8px;color:#8a968f">${
+        needKey ? '图片已加密，需要先提取微信图片密钥' : '这张图片暂时无法解密'
+      }</div>
+      <button class="btn ghost sm" style="margin-top:10px" id="detailExtractKey">提取密钥并识别</button>
+    </div>`
   } else {
     preview.style.display = 'none'
     preview.innerHTML = ''
@@ -452,6 +467,10 @@ async function openDetail(id) {
     ['账号', accountLabel(data.account)],
     ['正文', data.has_text ? `已索引 ${fmtNum(data.body ? data.body.length : 0)} 字` : '未抽取正文'],
   ]
+  if (data.category === '图片' && data.width && data.height) {
+    rows.push(['尺寸', `${data.width} × ${data.height}`])
+  }
+  if (data.ocr_text) rows.push(['OCR', `识别到 ${fmtNum(data.ocr_text.length)} 字`])
   $('#detailMeta').innerHTML = rows.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('')
   $('#detailPath').textContent = data.path
 
@@ -464,8 +483,29 @@ async function openDetail(id) {
     if (index > 120) start = index - 120
     const excerpt = data.body.slice(start, start + 900)
     $('#detailExcerpt').innerHTML = highlight((start > 0 ? '…' : '') + excerpt + (start + 900 < data.body.length ? '…' : ''), q)
+  } else if (data.ocr_text) {
+    section.hidden = false
+    $('#detailExcerpt').innerHTML =
+      `<span class="muted">图片 OCR 文字</span><br>${highlight(data.ocr_text.slice(0, 1200), state.q.trim())}`
   } else {
     section.hidden = true
+  }
+
+  const keyBtn = $('#detailExtractKey')
+  if (keyBtn) {
+    keyBtn.onclick = async () => {
+      keyBtn.disabled = true
+      keyBtn.textContent = '正在读取密钥…'
+      const result = await api('/api/key/extract', { method: 'POST', body: '{}' })
+      if (!result.ok) {
+        toast(result.message || '提取失败', 'error')
+        keyBtn.disabled = false
+        keyBtn.textContent = '重试提取'
+        return
+      }
+      toast('密钥已获取，正在解密并识别…')
+      setTimeout(() => openDetail(id), 2500)
+    }
   }
 
   $('#detailOpen').onclick = () => openFile(data.id)
@@ -605,6 +645,24 @@ async function loadSettings() {
   state.settings = data.settings || {}
   $('#homePath').textContent = data.home || ''
   $('#scanOnStart').checked = !!state.settings.scan_on_start
+  const ocr = $('#ocrEnabled')
+  if (ocr) ocr.checked = state.settings.ocr_enabled !== false
+}
+
+function renderMediaStatus(data) {
+  const badge = $('#mediaBadge')
+  if (!badge) return
+  const images = (data.by_category || []).find((c) => c.category === '图片')
+  const totalImages = images ? images.count : 0
+  badge.textContent = totalImages ? `图片 ${fmtNum(data.media_done || 0)} / ${fmtNum(totalImages)} 已处理` : '暂无图片'
+  const key = data.key || {}
+  $('#keyStatus').textContent = key.has_key
+    ? `已获取密钥（${key.masked}），新图片会自动解密`
+    : '尚未获取密钥。打开微信查看两张图片后，点右侧「提取密钥」'
+  const enrich = data.enrich || {}
+  $('#enrichStatus').textContent = enrich.running
+    ? enrich.message || `正在识别 ${enrich.done || 0}/${enrich.total || 0}`
+    : enrich.message || '解密图片、生成缩略图与视频封面'
 }
 
 /* ------------------------------------------------------------------ 进度状态 */
@@ -792,6 +850,42 @@ function bindEvents() {
     toast('设置已保存')
   })
   $('#fullRescanBtn').addEventListener('click', () => startScan(true))
+  $('#ocrEnabled').addEventListener('change', async (event) => {
+    await api('/api/settings', { method: 'POST', body: JSON.stringify({ ocr_enabled: event.target.checked }) })
+    toast('设置已保存')
+  })
+  $('#extractKeyBtn').addEventListener('click', async () => {
+    const btn = $('#extractKeyBtn')
+    btn.disabled = true
+    btn.textContent = '正在读取…'
+    toast('正在从微信进程读取密钥，请稍候')
+    const data = await api('/api/key/extract', { method: 'POST', body: '{}' })
+    btn.disabled = false
+    btn.textContent = '提取密钥'
+    if (!data.ok) {
+      toast(data.message || '没有找到密钥', 'error')
+      return
+    }
+    toast(`已获取密钥 ${data.masked}，开始识别图片`)
+    loadStats()
+  })
+  $('#saveKeyBtn').addEventListener('click', async () => {
+    const key = ($('#keyInput').value || '').trim()
+    if (!/^[0-9a-fA-F]{32}$/.test(key)) {
+      toast('密钥需要是 32 位十六进制字符', 'error')
+      return
+    }
+    const data = await api('/api/key', { method: 'POST', body: JSON.stringify({ key }) })
+    toast(data.ok ? '密钥已保存，开始识别图片' : data.message || '保存失败', data.ok ? 'info' : 'error')
+    if (data.ok) {
+      $('#keyInput').value = ''
+      loadStats()
+    }
+  })
+  $('#enrichBtn').addEventListener('click', async () => {
+    const data = await api('/api/enrich/start', { method: 'POST', body: '{}' })
+    toast(data.ok ? '开始识别图片与视频…' : data.message || '无法开始', data.ok ? 'info' : 'error')
+  })
   $('#openHomeBtn').addEventListener('click', async () => {
     if (window.wxs && window.wxs.openPath) window.wxs.openPath($('#homePath').textContent)
   })
@@ -834,6 +928,24 @@ async function boot() {
   if (initialId) await openDetail(initialId)
   await pollProgress(true)
   setInterval(() => pollProgress(false), 1500)
+  setInterval(pollEnrich, 2500)
+}
+
+let enrichRunning = false
+
+async function pollEnrich() {
+  const data = await api('/api/enrich/progress')
+  if (!data) return
+  const box = $('#enrichStatus')
+  if (box && data.running) box.textContent = data.message || `正在识别 ${data.done || 0}/${data.total || 0}`
+  if (enrichRunning && !data.running) {
+    enrichRunning = false
+    toast(data.message || '识别完成')
+    loadStats()
+    if (state.view === 'search' && state.q) runSearch(false)
+    if (state.view === 'settings') loadSettings()
+  }
+  if (data.running) enrichRunning = true
 }
 
 document.addEventListener('DOMContentLoaded', boot)

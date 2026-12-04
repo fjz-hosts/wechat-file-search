@@ -251,20 +251,48 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>关于</h2><span class="muted" id="aboutVersion">v1.0.0</span></div>
+        <div class="panel-head"><h2>图片与视频</h2><span class="tag muted-tag" id="mediaBadge">—</span></div>
         <div class="setting-row">
           <div>
-            <strong>微信附件检索 · 一期</strong>
-            <p>纯本地、只读、默认不联网；不上传任何文件与聊天记录。</p>
+            <strong>图片解密</strong>
+            <p id="keyStatus">正在检查密钥…</p>
           </div>
-          <button class="btn ghost sm" id="checkUpdateBtn2">检查更新</button>
+          <button class="btn ghost sm" id="extractKeyBtn">提取密钥</button>
         </div>
         <div class="setting-row">
           <div>
-            <strong>后续能力</strong>
-            <p>二期：图片解码 OCR / 视频抽帧与语音转写；三期：可选聊天记录检索。</p>
+            <strong>手动填写密钥</strong>
+            <p>若自动提取失败：在微信里双击查看两张聊天图片后再提取，或粘贴 32 位十六进制密钥</p>
           </div>
-          <span class="tag muted-tag">未启用</span>
+          <div class="inline-form">
+            <input class="text-input sm" id="keyInput" maxlength="32" placeholder="32 位十六进制" spellcheck="false" />
+            <button class="btn ghost sm" id="saveKeyBtn">保存</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>图片文字识别（OCR）</strong>
+            <p>把图片里的文字加入全文检索，使用 Windows 本地识别，不联网</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="ocrEnabled" /><span></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>立即识别</strong>
+            <p id="enrichStatus">解密图片、生成缩略图与视频封面</p>
+          </div>
+          <button class="btn ghost sm" id="enrichBtn">开始识别</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>关于</h2><span class="muted" id="aboutVersion">v1.0.0</span></div>
+        <div class="setting-row">
+          <div>
+            <strong>微信附件检索</strong>
+            <p>纯本地、只读、默认不联网；不上传任何文件与聊天记录。</p>
+          </div>
+          <button class="btn ghost sm" id="checkUpdateBtn2">检查更新</button>
         </div>
       </div>
     </section>

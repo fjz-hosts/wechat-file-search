@@ -20,8 +20,12 @@ DEFAULTS: dict[str, Any] = {
     "scan_on_start": True,
     # 结果排序默认值
     "default_sort": "mtime_desc",
-    # 二期开关（一期先占位，默认关闭）
-    "image_decode": False,
+    # 二期开关：图片解密与 OCR（默认开启，密钥缺失时自动提示）
+    "image_decode": True,
+    "ocr_enabled": True,
+    "auto_enrich": True,
+    # 32 位十六进制图片密钥（留空表示自动从微信进程读取）
+    "image_key": "",
     # 三期开关（默认关闭，需二次确认）
     "chat_decrypt": False,
 }

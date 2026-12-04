@@ -47,6 +47,7 @@ class UpdateManager {
 
   init() {
     autoUpdater.autoDownload = true
+    // 有新版自动下载，下载完成后提示重启；退出程序时也会自动安装
     autoUpdater.autoInstallOnAppQuit = true
     autoUpdater.allowPrerelease = false
     autoUpdater.disableWebInstaller = true
@@ -84,16 +85,9 @@ class UpdateManager {
 
     autoUpdater.on('update-not-available', () => {
       this.setState({ status: 'none', message: '已经是最新版本', percent: 0 })
-      if (this.manual) {
-        this.manual = false
-        this._dialog({
-          type: 'info',
-          title: '检查更新',
-          message: `已经是最新版本 v${app.getVersion()}`,
-          buttons: ['好'],
-          noLink: true,
-        })
-      }
+      this._progress(-1)
+      // 没有新版本时保持安静：只在设置页显示状态，不弹任何窗口
+      this.manual = false
     })
 
     autoUpdater.on('download-progress', (progress) => {
