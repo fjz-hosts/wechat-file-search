@@ -1,8 +1,8 @@
 /**
- * 微信附件检索 · 桌面端主进程。
+ * WeSeek · 桌面端主进程。
  *
  * Electron 只做壳：窗口、启动/关闭本机后端、选择目录、检查更新。
- * 真正的业务是本机 HTTP 服务（resources/backend/WeChatSearch.exe），
+ * 真正的业务是本机 HTTP 服务（resources/backend/WeSeek.exe），
  * 窗口加载 http://127.0.0.1:<port>，全程只绑 127.0.0.1。
  */
 'use strict'
@@ -14,20 +14,29 @@ const path = require('node:path')
 const { Backend } = require('./backend')
 const { UpdateManager } = require('./updater')
 
-const APP_ID = 'com.fjz.wechatsearch'
-const APP_NAME = '微信附件检索'
+const APP_ID = 'com.fjz.weseek'
+const APP_NAME = 'WeSeek'
 const ROOT_DIR = path.resolve(__dirname, '..', '..', '..')
 
 app.setAppUserModelId(APP_ID)
 app.setName(APP_NAME)
-// 桌面端日志 / 更新缓存放 %APPDATA%\微信附件检索；业务索引由后端自己放在程序目录 data 下
+// 桌面端日志 / 更新缓存放 %APPDATA%\WeSeek；业务索引由后端自己放在程序目录 data 下
 const userDataDir = process.env.WXS_DESKTOP_USERDATA || path.join(app.getPath('appData'), APP_NAME)
+// 老版本叫“微信附件检索”，首次启动时把旧目录整体搬过来，索引与设置不丢
+try {
+  const legacy = path.join(app.getPath('appData'), '微信附件检索')
+  if (!fs.existsSync(userDataDir) && fs.existsSync(legacy)) {
+    fs.renameSync(legacy, userDataDir)
+  }
+} catch {
+  /* 迁移失败就按全新安装继续，不影响启动 */
+}
 app.setPath('userData', userDataDir)
 
 const LOG_DIR = path.join(userDataDir, 'logs')
 const LOG_FILE = path.join(LOG_DIR, 'desktop.log')
 const STATE_FILE = path.join(userDataDir, 'window.json')
-// 索引与缓存：安装版放 %APPDATA%\微信附件检索\data（升级、卸载都不影响），
+// 索引与缓存：安装版放 %APPDATA%\WeSeek\data（升级、卸载都不影响），
 // 开发时放仓库 data/，便于随项目清理。
 const BUSINESS_HOME = app.isPackaged ? path.join(userDataDir, 'data') : path.join(ROOT_DIR, 'data')
 

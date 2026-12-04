@@ -1,4 +1,4 @@
-/* 微信附件检索 · 单页前端（原生 JS，无依赖） */
+/* WeSeek · 单页前端（原生 JS，无依赖） */
 'use strict'
 
 const state = {
@@ -138,6 +138,7 @@ function setView(view, push = true) {
   if (push && location.hash !== `#/${view}`) history.replaceState(null, '', `#/${view}`)
   if (view === 'overview') loadStats()
   if (view === 'dupes') loadDuplicates()
+  if (view === 'settings') loadCleanup()
   if (view === 'settings') renderSettings()
   if (view === 'search') {
     $('#globalSearch').focus()
@@ -547,16 +548,20 @@ async function exportFiles(ids) {
 }
 
 /* ------------------------------------------------------------------ 重复文件 */
-async function loadDuplicates() {
-  const data = await api('/api/duplicates')
+async function loadDuplicates(verify = false) {
+  const data = await api(verify ? '/api/dupes/exact' : '/api/duplicates')
   if (!data.ok) return
+  state.dupes = data
+  const verified = !!data.verified
   $('#dupeBadge').hidden = !data.group_count
   $('#dupeBadge').textContent = data.group_count
+  const cleanBtn = $('#cleanDupes')
+  cleanBtn.disabled = !verified || !data.groups.length
   $('#dupeSummary').innerHTML = `
     <div><b>${fmtNum(data.group_count)}</b><span>组重复</span></div>
     <div><b>${fmtSize(data.wasted)}</b><span>可释放空间</span></div>
     <div class="grow" style="flex:1"></div>
-    <span class="muted">按大小 + 前 1MB 指纹分组，不修改、不删除原文件</span>`
+    <span class="muted">${verified ? '已逐字节校验（SHA-256），清理时只删完全一致的文件' : '当前按大小 + 前 1MB 估算；点「逐字节校验」确认完全一致后才能清理'}</span>`
   const list = $('#dupeList')
   if (!data.groups.length) {
     list.innerHTML = `<div class="empty"><div class="empty-icon">${icon('i-layer')}</div><strong>没有发现重复文件</strong><p>同一个文件出现在多个会话或目录时会显示在这里</p></div>`
@@ -566,8 +571,9 @@ async function loadDuplicates() {
     .map((group, index) => {
       const files = group.items
         .map(
-          (item) => `
+          (item, idx) => `
           <div class="dupe-file">
+            ${verified && idx === 0 ? '<span class="tag green">保留</span>' : ''}
             <span class="type-icon ${esc(item.category)}" style="width:26px;height:26px;border-radius:7px">${icon(ICONS[item.category] || 'i-files')}</span>
             <span class="name" title="${esc(item.path)}">${esc(item.display_name || item.name)}</span>
             <span class="dir" title="${esc(item.dir)}">${esc(shortDir(item.dir))}</span>
@@ -580,8 +586,9 @@ async function loadDuplicates() {
         <div class="dupe-group">
           <div class="dupe-group-head">
             <strong>${fmtSize(group.size)} · ${group.count} 份</strong>
-            <span class="tag amber">可省 ${fmtSize(group.wasted)}</span>
+            <span class="tag ${verified ? 'green' : 'amber'}">${verified ? `SHA-256 ${group.sha256.slice(0, 10)}…` : `可省 ${fmtSize(group.wasted)}`}</span>
             <div class="grow"></div>
+            ${verified ? `<button class="btn ghost sm" data-clean-group="${index}">保留第一份并清理其余</button>` : ''}
             <button class="btn ghost sm" data-export-group="${index}">导出这一组</button>
           </div>
           ${files}
@@ -595,6 +602,40 @@ async function loadDuplicates() {
   $$('[data-export-group]', list).forEach((btn) =>
     btn.addEventListener('click', () => exportFiles(data.groups[Number(btn.dataset.exportGroup)].items.map((i) => i.id))),
   )
+  $$('[data-clean-group]', list).forEach((btn) =>
+    btn.addEventListener('click', () => cleanDupeGroups([data.groups[Number(btn.dataset.cleanGroup)]]))
+  )
+}
+
+async function cleanDupeGroups(groups) {
+  const total = groups.reduce((sum, g) => sum + g.count - 1, 0)
+  const size = groups.reduce((sum, g) => sum + g.wasted, 0)
+  if (!total) return
+  const ok = confirm(`将 ${total} 个重复文件移到回收站（每组保留最早收到的一份），释放约 ${fmtSize(size)}。\n回收站可以还原，确定继续？`)
+  if (!ok) return
+  const actions = groups.map((g) => ({ keep: g.items[0].id, remove: g.items.slice(1).map((i) => i.id) }))
+  const data = await api('/api/cleanup/dupes', { method: 'POST', body: JSON.stringify({ actions }) })
+  if (!data.ok) {
+    toast(data.message || '清理失败', 'error')
+    return
+  }
+  const skipped = data.skipped && data.skipped.length ? `，跳过 ${data.skipped.length} 个` : ''
+  toast(`已清理 ${data.deleted} 个文件，释放 ${fmtSize(data.freed)}${skipped}`)
+  await loadDuplicates(true)
+  loadStats()
+}
+
+async function loadCleanup() {
+  const data = await api('/api/cleanup/summary')
+  if (!data.ok) return
+  $('#zeroInfo').textContent = data.zero.count ? `${fmtNum(data.zero.count)} 个空文件，占不了空间但会让列表变乱` : '没有零字节文件'
+  $('#oldInfo').textContent = data.old.count
+    ? `${fmtNum(data.old.count)} 个，共 ${fmtSize(data.old.size)}（按修改时间判断）`
+    : '没有符合条件的大文件'
+  $('#cacheInfo').textContent = data.cache ? `缩略图与临时缓存共 ${fmtSize(data.cache)}，清理后会自动重建` : '暂无缓存'
+  $('#cleanZeroBtn').disabled = !data.zero.count
+  $('#cleanOldBtn').disabled = !data.old.count
+  $('#cleanCacheBtn').disabled = !data.cache
 }
 
 /* ------------------------------------------------------------------ 设置 */
@@ -832,7 +873,43 @@ function bindEvents() {
   })
   $('#exportBtn').addEventListener('click', () => exportFiles([...state.selected]))
 
-  $('#refreshDupes').addEventListener('click', loadDuplicates)
+  $('#refreshDupes').addEventListener('click', () => loadDuplicates(false))
+  $('#verifyDupes').addEventListener('click', async () => {
+    const btn = $('#verifyDupes')
+    btn.disabled = true
+    btn.textContent = '校验中…'
+    toast('正在逐字节计算 SHA-256，文件多时需要几十秒')
+    try {
+      await loadDuplicates(true)
+      toast('校验完成，只列出完全一致的分组')
+    } finally {
+      btn.disabled = false
+      btn.innerHTML = '<svg><use href="#i-check"/></svg>逐字节校验'
+    }
+  })
+  $('#cleanDupes').addEventListener('click', () => {
+    const groups = (state.dupes && state.dupes.groups) || []
+    cleanDupeGroups(groups)
+  })
+  $('#cleanZeroBtn').addEventListener('click', async () => {
+    if (!confirm('把索引里的零字节文件移到回收站？')) return
+    const data = await api('/api/cleanup/zero', { method: 'POST', body: '{}' })
+    toast(data.ok ? `已清理 ${data.deleted} 个空文件` : data.message || '清理失败', data.ok ? 'info' : 'error')
+    loadCleanup()
+    loadStats()
+  })
+  $('#cleanOldBtn').addEventListener('click', async () => {
+    if (!confirm('把一年以上没动过、且大于 300MB 的文件移到回收站？建议先确认这些文件确实不需要。')) return
+    const data = await api('/api/cleanup/old', { method: 'POST', body: '{}' })
+    toast(data.ok ? `已清理 ${data.deleted} 个文件，释放 ${fmtSize(data.freed)}` : data.message || '清理失败', data.ok ? 'info' : 'error')
+    loadCleanup()
+    loadStats()
+  })
+  $('#cleanCacheBtn').addEventListener('click', async () => {
+    const data = await api('/api/cleanup/cache', { method: 'POST', body: '{}' })
+    toast(data.ok ? `缓存已清理，释放 ${fmtSize(data.freed)}` : data.message || '清理失败', data.ok ? 'info' : 'error')
+    loadCleanup()
+  })
   $('#addRootBtn').addEventListener('click', async () => {
     const folder = await chooseFolder()
     if (!folder) return

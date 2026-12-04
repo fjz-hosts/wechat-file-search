@@ -13,7 +13,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, db, detect, enrich, imagecrypt, paths, scanner, settings
+from . import __version__, cleanup, db, detect, enrich, imagecrypt, paths, scanner, settings
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -64,7 +64,7 @@ class Api:
     def health(self) -> dict:
         return {
             "ok": True,
-            "name": "微信附件检索",
+            "name": "WeSeek",
             "version": __version__,
             "home": str(paths.home_dir()),
             "time": time.time(),
@@ -112,7 +112,13 @@ class Api:
             result["ocr"] = bool(engine)
         except Exception as exc:
             result["ocr"] = f"不可用：{exc}"
-        result["ffmpeg"] = shutil.which("ffmpeg") or ""
+        result["ffmpeg"] = shutil.which("ffmpeg") or "未安装（视频封面改用系统缩略图）"
+        try:
+            from . import shellthumb
+
+            result["shell_thumb"] = hasattr(shellthumb, "thumbnail")
+        except Exception as exc:
+            result["shell_thumb"] = f"不可用：{exc}"
         return result
 
     def roots(self) -> dict:
@@ -148,6 +154,33 @@ class Api:
         data = db.duplicates()
         data["ok"] = True
         return data
+
+    def dupes_exact(self) -> dict:
+        data = cleanup.exact_duplicates()
+        data["ok"] = True
+        return data
+
+    def cleanup_summary(self) -> dict:
+        data = cleanup.candidates()
+        data["ok"] = True
+        return data
+
+    def cleanup_dupes(self, body: dict) -> dict:
+        actions = body.get("actions") or []
+        if not isinstance(actions, list) or not actions:
+            return {"ok": False, "message": "没有要清理的分组"}
+        return cleanup.cleanup_duplicates(actions)
+
+    def cleanup_zero(self) -> dict:
+        data = cleanup.candidates()
+        return cleanup.cleanup_ids([item["id"] for item in data["zero"]["items"]])
+
+    def cleanup_old(self) -> dict:
+        data = cleanup.candidates()
+        return cleanup.cleanup_ids([item["id"] for item in data["old"]["items"]])
+
+    def cleanup_cache(self) -> dict:
+        return cleanup.clear_cache()
 
     def preview(self, query: dict) -> tuple[bytes, str] | None:
         file_id = _safe_int(query.get("id", [""])[0])
@@ -208,7 +241,7 @@ class Api:
         if not key:
             return {
                 "ok": False,
-                "message": "没有在微信进程里找到密钥。请先打开微信 → 进入任意聊天 → 查看两张图片，再回来提取。",
+                "message": "暂时没找到密钥：微信 4.x 只在真正解码图片时把密钥放进内存。请打开微信 → 点开任意聊天里的两张图片（看到大图）→ 不要关微信 → 回来再点「提取密钥」。",
             }
         settings.save({"image_key": key.hex()})
         enrich.job().start()
@@ -318,7 +351,7 @@ class Api:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WeChatSearch/" + __version__
+    server_version = "WeSeek/" + __version__
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # noqa: A003
@@ -384,6 +417,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.file(query))
             if route == "/api/duplicates":
                 return self._json(api.duplicates())
+            if route == "/api/dupes/exact":
+                return self._json(api.dupes_exact())
+            if route == "/api/cleanup/summary":
+                return self._json(api.cleanup_summary())
             if route == "/api/progress":
                 return self._json(scanner.job().snapshot())
             if route == "/api/enrich/progress":
@@ -435,6 +472,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/enrich/start": lambda: api.enrich_start(body),
             "/api/key/extract": api.key_extract,
             "/api/key": lambda: api.set_key(body),
+            "/api/cleanup/dupes": lambda: api.cleanup_dupes(body),
+            "/api/cleanup/zero": api.cleanup_zero,
+            "/api/cleanup/old": api.cleanup_old,
+            "/api/cleanup/cache": api.cleanup_cache,
             "/api/shutdown": lambda: {"ok": True},
         }
         handler = handlers.get(route)

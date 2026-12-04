@@ -120,37 +120,55 @@ def process_image(file_id: int, path: Path, aes_key: bytes | None, do_ocr: bool)
 
 
 def _find_ffmpeg() -> str:
+    """只找用户机器上可能存在的 ffmpeg，找不到也能用系统缩略图兜底。"""
     found = shutil.which("ffmpeg")
     if found:
         return found
-    local = paths.app_dir() / "ffmpeg.exe"
-    if local.exists():
-        return str(local)
-    for candidate in (r"D:\ffmpeg\ffmpeg.exe", r"C:\ffmpeg\bin\ffmpeg.exe"):
-        if Path(candidate).exists():
-            return candidate
-    bundled = Path(getattr(__import__("sys"), "_MEIPASS", "")) / "ffmpeg.exe"
+    exe_dir = paths.app_dir()
+    for candidate in (exe_dir / "ffmpeg.exe", exe_dir / "vendor" / "ffmpeg" / "ffmpeg.exe"):
+        if candidate.exists():
+            return str(candidate)
+    bundled = Path(getattr(__import__("sys"), "_MEIPASS", "")) / "vendor" / "ffmpeg" / "ffmpeg.exe"
     if bundled.exists():
         return str(bundled)
     return ""
 
 
+def _video_cover_by_shell(path: Path, target: Path) -> bool:
+    from . import shellthumb
+
+    image = shellthumb.thumbnail(path, 640)
+    if image is None:
+        return False
+    image.thumbnail((560, 560))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    image.save(target, "JPEG", quality=86, optimize=True)
+    return target.exists() and target.stat().st_size > 0
+
+
 def process_video(file_id: int, path: Path) -> str:
-    ffmpeg = _find_ffmpeg()
-    if not ffmpeg:
-        return "no_ffmpeg"
     target = cover_path(file_id)
     target.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg = _find_ffmpeg()
+    if ffmpeg:
+        try:
+            subprocess.run(
+                [ffmpeg, "-y", "-ss", "1", "-i", str(path), "-frames:v", "1", "-vf", "scale=560:-2", str(target)],
+                capture_output=True,
+                timeout=60,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:
+            pass
+        if target.exists() and target.stat().st_size > 0:
+            return "ok"
+    # 没有 ffmpeg（或抽帧失败）：用 Windows 自带缩略图，任何机器都能出图
     try:
-        subprocess.run(
-            [ffmpeg, "-y", "-ss", "1", "-i", str(path), "-frames:v", "1", "-vf", "scale=560:-2", str(target)],
-            capture_output=True,
-            timeout=60,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        if _video_cover_by_shell(path, target):
+            return "ok"
     except Exception:
-        return "fail"
-    return "ok" if target.exists() and target.stat().st_size > 0 else "fail"
+        pass
+    return "no_cover"
 
 
 # -------------------------------------------------------------------- 任务

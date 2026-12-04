@@ -1,7 +1,7 @@
 {
-  "name": "wechat-file-search",
-  "productName": "微信附件检索",
-  "version": "1.1.0",
+  "name": "weseek",
+  "productName": "WeSeek",
+  "version": "1.2.0",
   "description": "微信附件与聊天记录本地检索工具（Windows 桌面端）",
   "author": {
     "name": "fjz"
@@ -22,8 +22,8 @@
     "electron-builder": "26.18.0"
   },
   "build": {
-    "appId": "com.fjz.wechatsearch",
-    "productName": "微信附件检索",
+    "appId": "com.fjz.weseek",
+    "productName": "WeSeek",
     "copyright": "Copyright © 2026 fjz",
     "asar": true,
     "directories": {
@@ -36,7 +36,7 @@
     ],
     "extraResources": [
       {
-        "from": "../../dist/WeChatSearch",
+        "from": "../../dist/WeSeek",
         "to": "backend"
       },
       {
@@ -58,7 +58,7 @@
           ]
         }
       ],
-      "artifactName": "wechat-file-search-Setup-${version}.${ext}",
+      "artifactName": "WeSeek-Setup-${version}.${ext}",
       "requestedExecutionLevel": "asInvoker"
     },
     "nsis": {
@@ -68,14 +68,14 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "微信附件检索",
+      "shortcutName": "WeSeek",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
       "language": "2052",
-      "artifactName": "wechat-file-search-Setup-${version}.${ext}"
+      "artifactName": "WeSeek-Setup-${version}.${ext}"
     },
     "publish": [
       {
