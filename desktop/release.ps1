@@ -72,9 +72,9 @@ $vi = [regex]::Replace($vi, "'ProductVersion', '[^']*'", "'ProductVersion', '$ve
 
 # ---- 2. 打包 ----
 if (-not $SkipBuild) {
-    $args = @("-ExecutionPolicy", "Bypass", "-File", "desktop\build.ps1")
+    $args = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "desktop\build.ps1")
     if (-not $FullBuild) { $args += "-OnlyElectron" }
-    & powershell @args
+    & pwsh @args
     if ($LASTEXITCODE -ne 0) { throw "打包失败，未发布。" }
 }
 
@@ -96,7 +96,7 @@ Write-Host ("安装包：{0}  {1} MB" -f $setup, [math]::Round((Get-Item $setup)
 
 # ---- 4. 发布 ----
 if (-not $SkipPublish) {
-    & powershell -ExecutionPolicy Bypass -File "desktop\publish.ps1" -Repo $Repo
+    & pwsh -NoProfile -ExecutionPolicy Bypass -File "desktop\publish.ps1" -Repo $Repo
     if ($LASTEXITCODE -ne 0) { throw "发布失败。" }
 
     Write-Host ""
@@ -142,4 +142,5 @@ Write-Host "全部完成：v$version"
 Write-Host "  Release  : https://github.com/$Repo/releases/tag/v$version"
 Write-Host "  国内加速 : $($FeedUrl)latest.yml"
 Write-Host "  已装旧版的用户下次启动会自动检测并更新。"
+
 
