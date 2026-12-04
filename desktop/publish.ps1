@@ -1,4 +1,4 @@
-# 把安装包发布到 GitHub Releases（自动更新靠它）
+﻿# 把安装包发布到 GitHub Releases（自动更新靠它）
 # 前置：安装 GitHub CLI 并登录一次（gh auth login）
 # 用法：powershell -ExecutionPolicy Bypass -File desktop\publish.ps1 -Repo fjz-hosts/wechat-file-search
 param(
@@ -53,4 +53,4 @@ $ErrorActionPreference = $prevEap
 if ($code -ne 0) { throw "发布失败（gh 退出码 $code）" }
 
 Write-Host ""
-Write-Host "已发布 $tag：https://github.com/$Repo/releases/tag/$tag"
+Write-Host "已发布 ${tag}：https://github.com/$Repo/releases/tag/$tag"

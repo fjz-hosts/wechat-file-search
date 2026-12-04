@@ -71,8 +71,8 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 1.0.3
 
 - 安装包与 `latest.yml` 放在 GitHub Releases；
 - 客户端 `desktop/electron/src/updater.js` 按顺序尝试
-  `gh.monlor.com` → `gh-proxy.com` → `hk.gh-proxy.com` → `ghite.geekertao.top` → GitHub 直连，
-  任何一个可用即可完成检查与下载；
+  `gh-proxy.com` → `hk.gh-proxy.com` → `gh.monlor.com` → GitHub 直连，
+  任何一个可用即可完成检查与下载（`latest.yml` 使用相对文件名，换镜像不影响下载）；
 - 启动 5 秒后静默检查一次，之后每 4 小时一次；下载完提示重启安装；
 - 私有仓库无法匿名更新，请保持仓库公开。
 

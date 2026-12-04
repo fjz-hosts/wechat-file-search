@@ -16,10 +16,9 @@ const STARTUP_DELAY_MS = 5000
 const REPO = 'fjz-hosts/wechat-file-search'
 const GH = `https://github.com/${REPO}/releases/latest/download/`
 const UPDATE_FEEDS = [
-  `https://gh.monlor.com/${GH}`,
   `https://gh-proxy.com/${GH}`,
   `https://hk.gh-proxy.com/${GH}`,
-  `https://ghfile.geekertao.top/${GH}`,
+  `https://gh.monlor.com/${GH}`,
   GH,
 ]
 

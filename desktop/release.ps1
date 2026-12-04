@@ -1,4 +1,4 @@
-# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
+﻿# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
 #
 # 用法（项目根目录）：
 #   powershell -ExecutionPolicy Bypass -File desktop\release.ps1
@@ -25,7 +25,7 @@ Set-Location $root
 
 $pkgPath = "desktop/electron/package.json"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$FeedUrl = "https://gh.monlor.com/https://github.com/$Repo/releases/latest/download/"
+$FeedUrl = "https://gh-proxy.com/https://github.com/$Repo/releases/latest/download/"
 
 Write-Host "=============================================="
 Write-Host " 微信附件检索 · 发版  $Repo"
@@ -78,14 +78,17 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "打包失败，未发布。" }
 }
 
-# ---- 3. 让 latest.yml 指向国内加速源（兼容旧客户端）----
-$cdnPrefix = "https://gh.monlor.com/https://github.com/$Repo/releases/download/v$version/"
+# ---- 3. 校验 latest.yml（保留相对文件名，客户端可自由切换镜像）----
 $ymlPath = "release/latest.yml"
 $exeName = "wechat-file-search-Setup-$version.exe"
 $yml = [System.IO.File]::ReadAllText($ymlPath, [System.Text.Encoding]::UTF8)
-$yml = [regex]::Replace($yml, "(?m)^(\s*-\s*)url:\s*" + [regex]::Escape($exeName) + "\s*$", ('${1}url: ' + $cdnPrefix + $exeName))
-$yml = [regex]::Replace($yml, "(?m)^path:\s*" + [regex]::Escape($exeName) + "\s*$", ('path: ' + $cdnPrefix + $exeName))
-[System.IO.File]::WriteAllText($ymlPath, $yml, $utf8)
+if ($yml -notmatch [regex]::Escape($exeName)) { throw "latest.yml 与安装包版本不一致：$ymlPath" }
+if ($yml -match "(?m)^path:\s*https?://") {
+    # 老版本脚本可能写入过绝对镜像地址，这里改回相对路径
+    $yml = [regex]::Replace($yml, "(?m)^path:\s*https?://\S*/($([regex]::Escape($exeName)))\s*$", ('path: $1'))
+    $yml = [regex]::Replace($yml, "(?m)^(\s*-\s*)url:\s*https?://\S*/($([regex]::Escape($exeName)))\s*$", ('${1}url: $2'))
+    [System.IO.File]::WriteAllText($ymlPath, $yml, $utf8)
+}
 
 $setup = "release/wechat-file-search-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "找不到安装包 $setup" }
@@ -139,3 +142,4 @@ Write-Host "全部完成：v$version"
 Write-Host "  Release  : https://github.com/$Repo/releases/tag/v$version"
 Write-Host "  国内加速 : $($FeedUrl)latest.yml"
 Write-Host "  已装旧版的用户下次启动会自动检测并更新。"
+

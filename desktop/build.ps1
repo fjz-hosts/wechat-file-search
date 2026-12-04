@@ -1,4 +1,4 @@
-# 打包：PyInstaller 后端 + electron-builder 安装包
+﻿# 打包：PyInstaller 后端 + electron-builder 安装包
 # 用法（项目根目录）：powershell -ExecutionPolicy Bypass -File desktop\build.ps1
 #   -OnlyElectron  只重打 Electron 壳（后端已存在时）
 #   -SkipBackend   同 -OnlyElectron

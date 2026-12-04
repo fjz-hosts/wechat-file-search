@@ -80,7 +80,7 @@
     "publish": [
       {
         "provider": "generic",
-        "url": "https://gh.monlor.com/https://github.com/fjz-hosts/wechat-file-search/releases/latest/download/"
+        "url": "https://gh-proxy.com/https://github.com/fjz-hosts/wechat-file-search/releases/latest/download/"
       }
     ]
   }
