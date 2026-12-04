@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+data/
+logs/
+*.log
+dist/
+build/
+*.spec.bak
+
+# Node / Electron
+node_modules/
+desktop/electron/dist/
+release/
+desktop/electron/*.log
+
+# 本地设置
+.env
+*.local

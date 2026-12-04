@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>微信附件检索</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+    background: radial-gradient(130% 120% at 50% 0%, #f7fcfa 0%, #eef7f2 52%, #e6f2ec 100%);
+    color: #16211c;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    user-select: none;
+  }
+  .drag { position: absolute; top: 0; left: 0; right: 0; height: 44px; -webkit-app-region: drag; }
+  .logo {
+    width: 76px; height: 76px; border-radius: 22px;
+    background: linear-gradient(145deg, #0bd06a, #04a04f);
+    display: grid; place-items: center;
+    box-shadow: 0 14px 34px rgba(6, 176, 88, .28);
+  }
+  .logo svg { width: 48px; height: 48px; }
+  h1 { margin: 2px 0 0; font-size: 19px; letter-spacing: .4px; }
+  .sub { margin: -10px 0 0; font-size: 12px; color: #6d7f75; }
+  .bar { width: 232px; height: 4px; border-radius: 999px; background: #d9e9e1; overflow: hidden; position: relative; }
+  .bar::after {
+    content: ""; position: absolute; top: 0; bottom: 0; width: 42%; border-radius: 999px;
+    background: linear-gradient(90deg, #0bd06a, #049a4c);
+    animation: slide 1.3s ease-in-out infinite;
+  }
+  @keyframes slide { 0% { left: -42%; } 100% { left: 100%; } }
+  .status { font-size: 12px; color: #5b6c63; }
+  .hint { position: absolute; bottom: 16px; font-size: 11px; color: #9aa8a0; }
+</style>
+</head>
+<body>
+  <div class="drag"></div>
+  <div class="logo">
+    <svg viewBox="0 0 48 48" fill="none">
+      <path d="M10 33V27a5 5 0 0 1 5-5h18a5 5 0 0 1 5 5v4a5 5 0 0 1-5 5H25l-6 5v-5h-4a5 5 0 0 1-5-5z" fill="#fff" opacity=".95"/>
+      <path d="M18 27h12M18 31h8" stroke="#07b45c" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="33" cy="18" r="6" stroke="#fff" stroke-width="2.4"/>
+      <path d="m37.4 22.4 3.6 3.6" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+    </svg>
+  </div>
+  <h1>微信附件检索</h1>
+  <p class="sub">本地只读 · 索引你的微信文件</p>
+  <div class="bar"></div>
+  <div class="status" id="status">正在启动本机索引服务…</div>
+  <div class="hint">数据不出本机，首次启动会稍慢一点</div>
+</body>
+</html>

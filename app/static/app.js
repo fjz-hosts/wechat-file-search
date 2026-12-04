@@ -1,0 +1,842 @@
+/* 微信附件检索 · 单页前端（原生 JS，无依赖） */
+'use strict'
+
+const state = {
+  view: 'overview',
+  q: '',
+  category: '',
+  from: '',
+  to: '',
+  sort: 'relevance',
+  page: 1,
+  size: 30,
+  total: 0,
+  pages: 1,
+  items: [],
+  selected: new Set(),
+  detailId: null,
+  stats: null,
+  roots: [],
+  settings: {},
+  progress: null,
+  version: '1.0.0',
+  scanning: false,
+  engine: '',
+}
+
+const $ = (sel, root = document) => root.querySelector(sel)
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel))
+
+const ICONS = {
+  文档: 'i-doc',
+  图片: 'i-image',
+  视频: 'i-video',
+  语音: 'i-mic',
+  其他: 'i-files',
+}
+
+function icon(name, cls = '') {
+  return `<svg class="${cls}"><use href="#${name}"/></svg>`
+}
+
+function esc(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function highlight(text, query) {
+  let html = esc(text)
+  const raw = (query || '').trim()
+  if (!raw) return html
+  const terms = new Set()
+  if (/[\u4e00-\u9fff]/.test(raw)) {
+    if (raw.length <= 12) terms.add(raw)
+    const parts = raw.split(/[^\u4e00-\u9fffA-Za-z0-9]+/).filter(Boolean)
+    parts.forEach((part) => {
+      terms.add(part)
+      if (part.length > 2 && /[\u4e00-\u9fff]/.test(part)) {
+        for (let i = 0; i < part.length - 1; i += 1) terms.add(part.slice(i, i + 2))
+      }
+    })
+  } else {
+    terms.add(raw)
+  }
+  const list = [...terms].filter((t) => t.length >= 1 && !/^[a-z]{1,2}$/i.test(t))
+  if (!list.length) return html
+  list.sort((a, b) => b.length - a.length)
+  try {
+    const re = new RegExp(`(${list.map(reEsc).join('|')})`, 'gi')
+    return html.replace(re, '<mark>$1</mark>')
+  } catch {
+    return html
+  }
+}
+
+function fmtSize(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(n < 10 * 1024 ** 2 ? 1 : 0)} MB`
+  return `${(n / 1024 ** 3).toFixed(2)} GB`
+}
+
+function fmtNum(n) {
+  return (Number(n) || 0).toLocaleString('zh-CN')
+}
+
+function accountLabel(account) {
+  if (!account) return '未知账号'
+  const short = account.replace(/_[0-9a-f]{4}$/i, '')
+  return short.length > 18 ? `${short.slice(0, 12)}…${short.slice(-4)}` : short
+}
+
+function shortDir(dir) {
+  const parts = String(dir || '').split(/[\\/]/).filter(Boolean)
+  if (parts.length <= 4) return dir
+  return `…\\${parts.slice(-3).join('\\')}`
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  })
+  let data = null
+  try {
+    data = await response.json()
+  } catch {
+    data = {}
+  }
+  if (!response.ok && !data.message) data.message = `请求失败（${response.status}）`
+  return data
+}
+
+function toast(message, type = 'ok') {
+  const box = $('#toasts')
+  const node = document.createElement('div')
+  node.className = `toast ${type === 'error' ? 'error' : ''}`
+  node.innerHTML = `${icon(type === 'error' ? 'i-alert' : 'i-check')}<span>${esc(message)}</span>`
+  box.appendChild(node)
+  setTimeout(() => {
+    node.style.transition = 'opacity .25s ease, transform .25s ease'
+    node.style.opacity = '0'
+    node.style.transform = 'translateY(6px)'
+    setTimeout(() => node.remove(), 260)
+  }, 3200)
+}
+
+/* ------------------------------------------------------------------ 路由 */
+function setView(view, push = true) {
+  state.view = view
+  $$('.view').forEach((node) => node.classList.toggle('active', node.id === `view-${view}`))
+  $$('.nav-item').forEach((node) => node.classList.toggle('active', node.dataset.view === view))
+  if (push && location.hash !== `#/${view}`) history.replaceState(null, '', `#/${view}`)
+  if (view === 'overview') loadStats()
+  if (view === 'dupes') loadDuplicates()
+  if (view === 'settings') renderSettings()
+  if (view === 'search') {
+    $('#globalSearch').focus()
+    if (!state.items.length) runSearch(true)
+  }
+}
+
+/* ------------------------------------------------------------------ 概览 */
+async function loadStats() {
+  const data = await api('/api/stats')
+  if (!data || data.ok === false) return
+  state.stats = data
+  state.version = data.version || state.version
+  $('#versionText').textContent = `v${state.version}`
+  $('#aboutVersion').textContent = `v${state.version}`
+
+  $('#statTotal').textContent = fmtNum(data.total)
+  $('#statSize').textContent = fmtSize(data.total_size)
+  $('#statText').textContent = fmtNum(data.text_indexed)
+  $('#statRoots').textContent = fmtNum((data.by_root || []).length)
+  $('#statTotalFoot').textContent = `个附件已入库 · ${(data.by_category || []).length} 类`
+  $('#statSizeFoot').textContent = `平均 ${fmtSize(data.total ? data.total_size / data.total : 0)} / 份`
+  $('#overviewSub').textContent = data.last_scan_text
+    ? `最近一次索引：${data.last_scan_text}${data.by_account && data.by_account[0] ? ` · 账号 ${accountLabel(data.by_account[0].account)}` : ''}`
+    : '还没有索引，点击右上角「扫描索引」开始'
+
+  renderTypeBars(data.by_category || [])
+  renderTimeline(data.timeline || [])
+  renderRoots(data.by_root || [])
+  loadRecent()
+  updateStatus()
+}
+
+function renderTypeBars(categories) {
+  const box = $('#typeBars')
+  const max = Math.max(1, ...categories.map((c) => c.count))
+  if (!categories.length) {
+    box.innerHTML = `<div class="empty" style="padding:26px"><strong>还没有数据</strong><p>扫描后这里会显示文档、图片、视频的分布</p></div>`
+    return
+  }
+  box.innerHTML = categories
+    .map(
+      (cat) => `
+      <div class="type-row">
+        <span class="type-name"><i></i>${esc(cat.category)}</span>
+        <div class="type-track"><b style="width:${Math.max(4, (cat.count / max) * 100)}%"></b></div>
+        <span class="type-num">${fmtNum(cat.count)} · ${fmtSize(cat.size)}</span>
+      </div>`,
+    )
+    .join('')
+  $('#typeHint').textContent = `共 ${fmtNum(categories.reduce((sum, c) => sum + c.count, 0))} 个`
+}
+
+function renderTimeline(timeline) {
+  const box = $('#timeline')
+  const map = new Map((timeline || []).map((row) => [row.ym, row]))
+  const now = new Date()
+  const rows = []
+  for (let i = 11; i >= 0; i -= 1) {
+    const date = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const ym = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+    rows.push({ ym, count: (map.get(ym) || {}).count || 0 })
+  }
+  const max = Math.max(1, ...rows.map((r) => r.count))
+  box.innerHTML = rows
+    .map(
+      (row) => `
+      <div class="tl-col ${row.count ? '' : 'is-empty'}" title="${esc(row.ym)} · ${fmtNum(row.count)} 个">
+        <i style="height:${row.count ? Math.max(8, (row.count / max) * 96) : 4}px"></i>
+        <span>${esc(row.ym.slice(5))}月</span>
+      </div>`,
+    )
+    .join('')
+}
+
+function renderRoots(roots) {
+  const box = $('#rootList')
+  if (!roots.length) {
+    box.innerHTML = `<div class="empty" style="padding:24px"><strong>未发现数据目录</strong><p>请在设置里手动添加微信数据目录</p></div>`
+    return
+  }
+  box.innerHTML = roots
+    .map(
+      (root) => `
+      <div class="root-item">
+        <div class="root-path">${esc(root.root)}</div>
+        <div class="root-tags">
+          <span class="tag green">${fmtNum(root.count)} 个文件</span>
+          <span class="tag">${fmtSize(root.size)}</span>
+        </div>
+      </div>`,
+    )
+    .join('')
+}
+
+async function loadRecent() {
+  const data = await api('/api/search?size=7&sort=mtime_desc&page=1')
+  const box = $('#recentList')
+  if (!data.items || !data.items.length) {
+    box.innerHTML = `<div class="empty" style="padding:24px"><strong>暂无文件</strong><p>扫描微信数据目录后显示</p></div>`
+    return
+  }
+  box.innerHTML = data.items
+    .map(
+      (item) => `
+      <div class="recent-item" data-id="${item.id}">
+        <span class="type-icon ${esc(item.category)}" style="width:32px;height:32px;border-radius:9px">${icon(ICONS[item.category] || 'i-files')}</span>
+        <span class="recent-name">${esc(item.display_name || item.name)}</span>
+        <span class="recent-meta">${esc(item.mtime_text)}</span>
+      </div>`,
+    )
+    .join('')
+  $$('.recent-item', box).forEach((node) => {
+    node.addEventListener('click', () => openDetail(Number(node.dataset.id)))
+  })
+}
+
+/* ------------------------------------------------------------------ 检索 */
+let searchTimer = null
+
+function scheduleSearch() {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => runSearch(true), 220)
+}
+
+async function runSearch(resetPage = true) {
+  if (resetPage) state.page = 1
+  const params = new URLSearchParams({
+    q: state.q,
+    category: state.category,
+    from: state.from,
+    to: state.to,
+    sort: state.sort,
+    page: String(state.page),
+    size: String(state.size),
+  })
+  const data = await api(`/api/search?${params.toString()}`)
+  if (!data || data.ok === false) {
+    toast(data.message || '检索失败', 'error')
+    return
+  }
+  state.items = data.items || []
+  state.total = data.total || 0
+  state.pages = data.pages || 1
+  state.engine = data.engine || ''
+  renderResults()
+}
+
+function renderResults() {
+  const list = $('#resultList')
+  const q = state.q
+  const selected = state.selected
+
+  $('#searchTitle').textContent = q ? `“${q}”` : '文件检索'
+  $('#searchSub').textContent = q
+    ? `同时匹配文件名与文档正文${state.category ? ` · 仅看${state.category}` : ''}`
+    : '输入关键词，同时搜索文件名与文档正文'
+  $('#resultCount').textContent = q
+    ? `${fmtNum(state.total)} 个结果`
+    : `共 ${fmtNum(state.total)} 个文件`
+  $('#searchEngine').textContent =
+    q && state.total
+      ? state.engine === 'fts'
+        ? '全文索引命中'
+        : state.engine === 'fts_loose'
+          ? '模糊匹配（二元组扩展）'
+          : '包含匹配'
+      : ''
+
+  $('#selectionBar').hidden = selected.size === 0
+  $('#selectionText').textContent = `已选择 ${selected.size} 个文件`
+  $('#pager').hidden = state.pages <= 1
+  $('#pageInfo').textContent = `${state.page} / ${state.pages}`
+  $('#prevPage').disabled = state.page <= 1
+  $('#nextPage').disabled = state.page >= state.pages
+
+  if (!state.items.length) {
+    list.innerHTML = `
+      <div class="empty">
+        <div class="empty-icon">${icon(q ? 'i-search' : 'i-files')}</div>
+        <strong>${q ? '没有找到匹配的文件' : '索引里还没有文件'}</strong>
+        <p>${q ? '试试更短的关键词，或放宽类型与时间筛选' : '点击右上角「扫描索引」开始建立本地索引'}</p>
+      </div>`
+    return
+  }
+
+  list.innerHTML = state.items
+    .map((item) => {
+      const isSelected = selected.has(item.id)
+      const badges = []
+      if (item.has_text) badges.push('<span class="tag green">正文已索引</span>')
+      else if (item.category === '图片') badges.push('<span class="tag muted-tag">图片内容不可读</span>')
+      else if (item.category === '视频') badges.push('<span class="tag muted-tag">封面可预览</span>')
+      const meta = [
+        `<span class="tag">${esc(item.category)}</span>`,
+        ...badges,
+        `<span>${fmtSize(item.size)}</span>`,
+        '<span class="dot-sep"></span>',
+        `<span>${esc(item.mtime_text || '未知时间')}</span>`,
+        '<span class="dot-sep"></span>',
+        `<span>${esc(accountLabel(item.account))}</span>`,
+      ].join('')
+      const snippet = item.snippet
+        ? `<div class="result-snippet">${highlight(item.snippet, q)}</div>`
+        : item.category === '图片'
+          ? `<div class="result-snippet">图片为加密容器，一期仅索引文件名、大小、时间与来源</div>`
+          : ''
+      const cover = item.cover
+        ? `<img src="/api/preview?id=${item.id}" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:10px" />`
+        : ''
+      return `
+        <div class="result-card ${isSelected ? 'selected' : ''}" data-id="${item.id}">
+          <button class="check" data-check="${item.id}" aria-label="选择">${icon('i-check')}</button>
+          ${cover || `<span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>`}
+          <div class="result-main">
+            <div class="result-title"><span class="result-name">${highlight(item.display_name || item.name, q)}</span></div>
+            ${snippet}
+            <div class="result-meta">${meta}</div>
+          </div>
+          <div class="result-actions">
+            <button class="icon-btn" data-act="open" data-id="${item.id}" title="打开">${icon('i-open')}</button>
+            <button class="icon-btn" data-act="reveal" data-id="${item.id}" title="在资源管理器中定位">${icon('i-folder')}</button>
+            <button class="icon-btn" data-act="copy" data-id="${item.id}" title="复制路径">${icon('i-copy')}</button>
+          </div>
+        </div>`
+    })
+    .join('')
+
+  $$('.result-card', list).forEach((card) => {
+    const id = Number(card.dataset.id)
+    card.addEventListener('click', (event) => {
+      if (event.target.closest('[data-check]') || event.target.closest('[data-act]')) return
+      openDetail(id)
+    })
+    $('[data-check]', card).addEventListener('click', (event) => {
+      event.stopPropagation()
+      toggleSelect(id)
+    })
+  })
+  $$('.result-actions [data-act]', list).forEach((btn) => {
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation()
+      const id = Number(btn.dataset.id)
+      const act = btn.dataset.act
+      if (act === 'open') openFile(id)
+      if (act === 'reveal') revealFile(id)
+      if (act === 'copy') copyPath(id)
+    })
+  })
+}
+
+function toggleSelect(id) {
+  if (state.selected.has(id)) state.selected.delete(id)
+  else state.selected.add(id)
+  renderResults()
+}
+
+async function openFile(id) {
+  const data = await api('/api/open', { method: 'POST', body: JSON.stringify({ id }) })
+  if (!data.ok) toast(data.message || '打开失败', 'error')
+}
+
+async function revealFile(id) {
+  const data = await api('/api/reveal', { method: 'POST', body: JSON.stringify({ id }) })
+  if (!data.ok) toast(data.message || '定位失败', 'error')
+}
+
+async function copyPath(id) {
+  const data = await api('/api/copy_path', { method: 'POST', body: JSON.stringify({ id }) })
+  if (!data.ok) {
+    toast(data.message || '读取路径失败', 'error')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(data.path)
+    toast('路径已复制')
+  } catch {
+    toast('复制失败，请手动选择路径', 'error')
+  }
+}
+
+/* ------------------------------------------------------------------ 详情 */
+async function openDetail(id) {
+  const data = await api(`/api/file?id=${id}`)
+  if (!data.ok) {
+    toast(data.message || '文件不存在', 'error')
+    return
+  }
+  state.detailId = id
+  const panel = $('#detailPanel')
+  panel.hidden = false
+  $('#overlay').hidden = false
+  $('#detailKind').textContent = data.category
+  $('#detailName').textContent = data.display_name || data.name
+
+  const preview = $('#detailPreview')
+  preview.style.display = ''
+  if (data.cover) {
+    preview.innerHTML = `<img src="/api/preview?id=${data.id}" alt="视频封面" />`
+  } else if (data.category === '图片') {
+    preview.innerHTML = `<div style="text-align:center;padding:20px">${icon('i-image')}<div style="font-size:12px;margin-top:8px;color:#8a968f">图片为加密容器，一期暂不解码</div></div>`
+  } else {
+    preview.style.display = 'none'
+    preview.innerHTML = ''
+  }
+
+  const rows = [
+    ['类型', `${data.category}${data.ext ? ` · ${data.ext.toUpperCase()}` : ''}`],
+    ['大小', fmtSize(data.size)],
+    ['时间', data.mtime_text || '未知'],
+    ['归档', data.ym || '—'],
+    ['账号', accountLabel(data.account)],
+    ['正文', data.has_text ? `已索引 ${fmtNum(data.body ? data.body.length : 0)} 字` : '未抽取正文'],
+  ]
+  $('#detailMeta').innerHTML = rows.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('')
+  $('#detailPath').textContent = data.path
+
+  const section = $('#detailTextSection')
+  if (data.body && data.category === '文档') {
+    section.hidden = false
+    const q = state.q.trim()
+    let start = 0
+    const index = q ? data.body.toLowerCase().indexOf(q.toLowerCase()) : -1
+    if (index > 120) start = index - 120
+    const excerpt = data.body.slice(start, start + 900)
+    $('#detailExcerpt').innerHTML = highlight((start > 0 ? '…' : '') + excerpt + (start + 900 < data.body.length ? '…' : ''), q)
+  } else {
+    section.hidden = true
+  }
+
+  $('#detailOpen').onclick = () => openFile(data.id)
+  $('#detailReveal').onclick = () => revealFile(data.id)
+  $('#detailCopy').onclick = () => copyPath(data.id)
+  $('#detailExport').onclick = () => exportFiles([data.id])
+}
+
+function closeDetail() {
+  $('#detailPanel').hidden = true
+  $('#overlay').hidden = true
+  state.detailId = null
+}
+
+/* ------------------------------------------------------------------ 导出 */
+async function chooseFolder() {
+  if (window.wxs && window.wxs.chooseFolder) {
+    return window.wxs.chooseFolder()
+  }
+  const value = window.prompt('导出到哪个文件夹？请输入完整路径')
+  return value || null
+}
+
+async function exportFiles(ids) {
+  if (!ids.length) {
+    toast('请先选择文件', 'error')
+    return
+  }
+  const target = await chooseFolder()
+  if (!target) return
+  toast(`正在导出 ${ids.length} 个文件…`)
+  const data = await api('/api/export', { method: 'POST', body: JSON.stringify({ ids, target }) })
+  if (!data.ok) {
+    toast(data.message || '导出失败', 'error')
+    return
+  }
+  const failed = data.failed && data.failed.length ? `，${data.failed.length} 个失败` : ''
+  toast(`已导出 ${data.copied} 个文件${failed}`)
+}
+
+/* ------------------------------------------------------------------ 重复文件 */
+async function loadDuplicates() {
+  const data = await api('/api/duplicates')
+  if (!data.ok) return
+  $('#dupeBadge').hidden = !data.group_count
+  $('#dupeBadge').textContent = data.group_count
+  $('#dupeSummary').innerHTML = `
+    <div><b>${fmtNum(data.group_count)}</b><span>组重复</span></div>
+    <div><b>${fmtSize(data.wasted)}</b><span>可释放空间</span></div>
+    <div class="grow" style="flex:1"></div>
+    <span class="muted">按大小 + 前 1MB 指纹分组，不修改、不删除原文件</span>`
+  const list = $('#dupeList')
+  if (!data.groups.length) {
+    list.innerHTML = `<div class="empty"><div class="empty-icon">${icon('i-layer')}</div><strong>没有发现重复文件</strong><p>同一个文件出现在多个会话或目录时会显示在这里</p></div>`
+    return
+  }
+  list.innerHTML = data.groups
+    .map((group, index) => {
+      const files = group.items
+        .map(
+          (item) => `
+          <div class="dupe-file">
+            <span class="type-icon ${esc(item.category)}" style="width:26px;height:26px;border-radius:7px">${icon(ICONS[item.category] || 'i-files')}</span>
+            <span class="name" title="${esc(item.path)}">${esc(item.display_name || item.name)}</span>
+            <span class="dir" title="${esc(item.dir)}">${esc(shortDir(item.dir))}</span>
+            <span class="muted">${esc(item.mtime_text)}</span>
+            <button class="icon-btn" data-open="${item.id}" title="打开">${icon('i-open')}</button>
+          </div>`,
+        )
+        .join('')
+      return `
+        <div class="dupe-group">
+          <div class="dupe-group-head">
+            <strong>${fmtSize(group.size)} · ${group.count} 份</strong>
+            <span class="tag amber">可省 ${fmtSize(group.wasted)}</span>
+            <div class="grow"></div>
+            <button class="btn ghost sm" data-export-group="${index}">导出这一组</button>
+          </div>
+          ${files}
+        </div>`
+    })
+    .join('')
+
+  $$('[data-open]', list).forEach((btn) =>
+    btn.addEventListener('click', () => openFile(Number(btn.dataset.open))),
+  )
+  $$('[data-export-group]', list).forEach((btn) =>
+    btn.addEventListener('click', () => exportFiles(data.groups[Number(btn.dataset.exportGroup)].items.map((i) => i.id))),
+  )
+}
+
+/* ------------------------------------------------------------------ 设置 */
+async function loadRoots() {
+  const data = await api('/api/roots')
+  state.roots = data.roots || []
+  renderSettings()
+}
+
+function renderSettings() {
+  const box = $('#settingsRoots')
+  if (!box) return
+  if (!state.roots.length) {
+    box.innerHTML = `<div class="empty" style="padding:24px"><strong>还没有数据目录</strong><p>可以手动添加，或让程序自动探测</p></div>`
+    return
+  }
+  box.innerHTML = state.roots
+    .map((root) => {
+      const manual = root.source === '手动添加'
+      return `
+        <div class="settings-root">
+          <span class="type-icon" style="width:34px;height:34px;border-radius:10px">${icon('i-folder')}</span>
+          <div class="meta">
+            <strong title="${esc(root.path)}">${esc(root.path)}</strong>
+            <span>${esc(root.version)} · ${root.accounts.length} 个账号 · 已索引 ${fmtNum(root.indexed || 0)} 个</span>
+          </div>
+          <span class="tag ${root.manual ? 'green' : ''}">${esc(root.source)}</span>
+          ${manual ? `<button class="btn ghost sm" data-remove="${esc(root.path)}">移除</button>` : ''}
+        </div>`
+    })
+    .join('')
+  $$('[data-remove]', box).forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      const path = btn.dataset.remove
+      const data = await api('/api/roots/remove', { method: 'POST', body: JSON.stringify({ path }) })
+      if (data.ok) {
+        state.roots = data.roots || []
+        toast('已移除，重新扫描后生效')
+        renderSettings()
+        loadStats()
+      }
+    }),
+  )
+}
+
+async function loadSettings() {
+  const data = await api('/api/settings')
+  state.settings = data.settings || {}
+  $('#homePath').textContent = data.home || ''
+  $('#scanOnStart').checked = !!state.settings.scan_on_start
+}
+
+/* ------------------------------------------------------------------ 进度状态 */
+function updateStatus() {
+  const progress = state.progress || {}
+  const running = !!progress.running
+  state.scanning = running
+  const dot = $('#statusDot')
+  const chip = $('#scanChip')
+  const sideProgress = $('#sideProgress')
+  const bar = $('#sideProgressBar')
+  dot.className = 'dot'
+  chip.hidden = !running
+  sideProgress.hidden = !running
+
+  if (running) {
+    dot.classList.add('busy')
+    const label =
+      progress.stage === 'enumerate'
+        ? `正在枚举目录 · 已发现 ${fmtNum(progress.total || 0)} 个`
+        : `正在索引 ${fmtNum(progress.done || 0)} / ${fmtNum(progress.total || 0)}`
+    $('#statusText').textContent = '建立索引中'
+    const currentName = (progress.current || '').split(/[\\/]/).pop()
+    $('#statusDetail').textContent =
+      progress.stage === 'enumerate'
+        ? label
+        : `正在索引 ${fmtNum(progress.done)} / ${fmtNum(progress.total)}${currentName ? ` · ${currentName}` : ''}`
+    $('#scanChipText').textContent = progress.stage === 'enumerate' ? '正在枚举目录…' : `索引 ${progress.percent || 0}%`
+    bar.style.width = `${progress.percent || 0}%`
+    $('#scanBtn').disabled = true
+  } else {
+    $('#scanBtn').disabled = false
+    if (progress.stage === 'error') {
+      dot.classList.add('error')
+      $('#statusText').textContent = '索引失败'
+      $('#statusDetail').textContent = progress.message || '请查看日志'
+    } else if (progress.stage === 'cancelled') {
+      $('#statusText').textContent = '已取消'
+      $('#statusDetail').textContent = '可随时重新扫描'
+    } else {
+      $('#statusText').textContent = '索引就绪'
+      $('#statusDetail').textContent = state.stats
+        ? `${fmtNum(state.stats.total)} 个文件 · ${(state.stats.last_scan_text || '—').slice(5)}`
+        : progress.message || '本地索引已加载'
+    }
+  }
+}
+
+async function pollProgress(first = false) {
+  const data = await api('/api/progress')
+  const wasRunning = state.progress && state.progress.running
+  state.progress = data
+  updateStatus()
+  if (wasRunning && !data.running) {
+    if (data.stage === 'done') toast(data.message || '索引完成')
+    loadStats()
+    loadRoots()
+    if (state.view === 'search' && state.q) runSearch(false)
+  }
+  if (first && !data.running && state.settings.scan_on_start) {
+    const last = state.stats && state.stats.last_scan ? state.stats.last_scan : 0
+    const stale = !state.stats || !state.stats.total || Date.now() / 1000 - last > 600
+    if (stale) startScan(false, true)
+  }
+}
+
+async function startScan(full = false, silent = false) {
+  const data = await api('/api/scan/start', { method: 'POST', body: JSON.stringify({ full }) })
+  if (!data.ok) {
+    if (!silent) toast(data.message || '无法开始扫描', 'error')
+    return
+  }
+  if (!silent) toast(full ? '开始重建索引…' : '开始增量索引…')
+  setTimeout(() => pollProgress(), 300)
+}
+
+/* ------------------------------------------------------------------ 初始化 */
+function bindEvents() {
+  $$('.nav-item').forEach((node) => {
+    node.addEventListener('click', (event) => {
+      event.preventDefault()
+      setView(node.dataset.view)
+    })
+  })
+  $$('[data-view]').forEach((node) => {
+    if (node.classList.contains('nav-item')) return
+    node.addEventListener('click', (event) => {
+      event.preventDefault()
+      setView(node.dataset.view)
+    })
+  })
+
+  const input = $('#globalSearch')
+  input.addEventListener('input', () => {
+    state.q = input.value
+    $('#clearSearch').hidden = !input.value
+    if (state.view !== 'search') setView('search')
+    scheduleSearch()
+  })
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      clearTimeout(searchTimer)
+      runSearch(true)
+    }
+  })
+  $('#clearSearch').addEventListener('click', () => {
+    input.value = ''
+    state.q = ''
+    $('#clearSearch').hidden = true
+    runSearch(true)
+    input.focus()
+  })
+  document.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault()
+      input.focus()
+      input.select()
+    }
+    if (event.key === 'Escape') {
+      if (!$('#detailPanel').hidden) closeDetail()
+    }
+  })
+
+  $('#scanBtn').addEventListener('click', () => startScan(false))
+  $('#refreshStats').addEventListener('click', loadStats)
+
+  $$('#categoryChips .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      $$('#categoryChips .chip').forEach((node) => node.classList.remove('active'))
+      chip.classList.add('active')
+      state.category = chip.dataset.cat
+      runSearch(true)
+    })
+  })
+  $('#dateFrom').addEventListener('change', (event) => {
+    state.from = event.target.value
+    runSearch(true)
+  })
+  $('#dateTo').addEventListener('change', (event) => {
+    state.to = event.target.value
+    runSearch(true)
+  })
+  $('#sortSelect').addEventListener('change', (event) => {
+    state.sort = event.target.value
+    runSearch(true)
+  })
+  $('#prevPage').addEventListener('click', () => {
+    if (state.page > 1) {
+      state.page -= 1
+      runSearch(false)
+    }
+  })
+  $('#nextPage').addEventListener('click', () => {
+    if (state.page < state.pages) {
+      state.page += 1
+      runSearch(false)
+    }
+  })
+  $('#selectAllBtn').addEventListener('click', () => {
+    const all = state.items.every((item) => state.selected.has(item.id))
+    state.items.forEach((item) => (all ? state.selected.delete(item.id) : state.selected.add(item.id)))
+    renderResults()
+  })
+  $('#clearSelection').addEventListener('click', () => {
+    state.selected.clear()
+    renderResults()
+  })
+  $('#exportBtn').addEventListener('click', () => exportFiles([...state.selected]))
+
+  $('#refreshDupes').addEventListener('click', loadDuplicates)
+  $('#addRootBtn').addEventListener('click', async () => {
+    const folder = await chooseFolder()
+    if (!folder) return
+    const data = await api('/api/roots/add', { method: 'POST', body: JSON.stringify({ path: folder }) })
+    if (!data.ok) {
+      toast(data.message || '添加失败', 'error')
+      return
+    }
+    toast('已添加数据目录，正在重新扫描')
+    await loadRoots()
+    startScan(false)
+  })
+  $('#scanOnStart').addEventListener('change', async (event) => {
+    await api('/api/settings', { method: 'POST', body: JSON.stringify({ scan_on_start: event.target.checked }) })
+    toast('设置已保存')
+  })
+  $('#fullRescanBtn').addEventListener('click', () => startScan(true))
+  $('#openHomeBtn').addEventListener('click', async () => {
+    if (window.wxs && window.wxs.openPath) window.wxs.openPath($('#homePath').textContent)
+  })
+  const checkUpdate = async () => {
+    if (window.wxs && window.wxs.checkUpdate) {
+      const result = await window.wxs.checkUpdate()
+      if (result && result.message) toast(result.message)
+    } else {
+      toast('开发模式下不检查更新')
+    }
+  }
+  $('#checkUpdateBtn').addEventListener('click', checkUpdate)
+  $('#checkUpdateBtn2').addEventListener('click', checkUpdate)
+
+  $('#closeDetail').addEventListener('click', closeDetail)
+  $('#overlay').addEventListener('click', closeDetail)
+}
+
+async function boot() {
+  bindEvents()
+  const health = await api('/api/health')
+  if (health && health.ok) {
+    state.version = health.version || state.version
+    $('#versionText').textContent = `v${state.version}`
+  }
+  await loadSettings()
+  await loadRoots()
+  await loadStats()
+  const params = new URLSearchParams(location.search)
+  const initialQuery = params.get('q') || ''
+  if (initialQuery) {
+    state.q = initialQuery
+    $('#globalSearch').value = initialQuery
+    $('#clearSearch').hidden = false
+  }
+  const hash = (location.hash || '').replace('#/', '')
+  const initialView = initialQuery ? 'search' : ['overview', 'search', 'dupes', 'settings'].includes(hash) ? hash : 'overview'
+  setView(initialView, false)
+  const initialId = Number(params.get('id') || 0)
+  if (initialId) await openDetail(initialId)
+  await pollProgress(true)
+  setInterval(() => pollProgress(false), 1500)
+}
+
+document.addEventListener('DOMContentLoaded', boot)
+
+
+

@@ -1,0 +1,346 @@
+"""本地 HTTP 服务（标准库 http.server）。只绑 127.0.0.1，不出网。"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import shutil
+import subprocess
+import threading
+import time
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import __version__, db, detect, paths, scanner, settings
+from .detect import accounts_of
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+EXPORT_LOCK = threading.Lock()
+
+
+def _json_bytes(payload) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+
+
+def _safe_int(value, default=0) -> int:
+    try:
+        return int(value)
+    except Exception:
+        return default
+
+
+def _open_path(path: str) -> None:
+    if not Path(path).exists():
+        raise FileNotFoundError(path)
+    os.startfile(path)  # type: ignore[attr-defined]
+
+
+def _reveal(path: str) -> None:
+    if not Path(path).exists():
+        raise FileNotFoundError(path)
+    subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+
+
+def _unique_target(target: Path, name: str) -> Path:
+    candidate = target / name
+    if not candidate.exists():
+        return candidate
+    stem, suffix = candidate.stem, candidate.suffix
+    for index in range(1, 1000):
+        candidate = target / f"{stem}({index}){suffix}"
+        if not candidate.exists():
+            return candidate
+    return target / f"{stem}_{int(time.time())}{suffix}"
+
+
+class Api:
+    def __init__(self) -> None:
+        db.init()
+        scanner.job()
+
+    # ------------------------------------------------------------------ GET
+    def health(self) -> dict:
+        return {
+            "ok": True,
+            "name": "微信附件检索",
+            "version": __version__,
+            "home": str(paths.home_dir()),
+            "time": time.time(),
+        }
+
+    def stats(self) -> dict:
+        data = db.stats()
+        data["version"] = __version__
+        data["home"] = str(paths.home_dir())
+        data["timeline"] = db.timeline()
+        data["progress"] = scanner.job().snapshot()
+        return data
+
+    def roots(self) -> dict:
+        roots = detect.discover()
+        indexed = {os.path.normcase(r["root"]): r for r in db.stats()["by_root"]}
+        for root in roots:
+            stat = indexed.get(os.path.normcase(root["path"])) or {}
+            root["indexed"] = stat.get("count", 0)
+            root["indexed_size"] = stat.get("size", 0)
+        return {"roots": roots, "manual_dirs": settings.manual_dirs()}
+
+    def search(self, query: dict) -> dict:
+        q = query.get("q", [""])[0]
+        category = query.get("category", [""])[0]
+        date_from = query.get("from", [""])[0]
+        date_to = query.get("to", [""])[0]
+        sort = query.get("sort", ["relevance"])[0]
+        page = _safe_int(query.get("page", ["1"])[0], 1)
+        size = _safe_int(query.get("size", ["30"])[0], 30)
+        result = db.search(q, category, date_from, date_to, sort, page, size)
+        result["progress"] = scanner.job().snapshot()
+        return result
+
+    def file(self, query: dict) -> dict:
+        file_id = _safe_int(query.get("id", [""])[0])
+        item = db.get_file(file_id)
+        if not item:
+            return {"ok": False, "message": "文件不存在或索引已更新"}
+        item["ok"] = True
+        return item
+
+    def duplicates(self) -> dict:
+        data = db.duplicates()
+        data["ok"] = True
+        return data
+
+    def preview(self, query: dict) -> tuple[bytes, str] | None:
+        file_id = _safe_int(query.get("id", [""])[0])
+        item = db.get_file(file_id)
+        if not item:
+            return None
+        path = item.get("cover") or item["path"]
+        suffix = Path(path).suffix.lower()
+        if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}:
+            return None
+        try:
+            data = Path(path).read_bytes()
+        except Exception:
+            return None
+        ctype = mimetypes.guess_type(path)[0] or "image/jpeg"
+        return data, ctype
+
+    # ----------------------------------------------------------------- POST
+    def scan_start(self, body: dict) -> dict:
+        return scanner.job().start(full=bool(body.get("full")))
+
+    def scan_cancel(self) -> dict:
+        return scanner.job().cancel()
+
+    def add_root(self, body: dict) -> dict:
+        raw = (body.get("path") or "").strip().strip('"')
+        if not raw:
+            return {"ok": False, "message": "请选择目录"}
+        root = detect.normalize_root(raw)
+        if not root:
+            return {"ok": False, "message": "这个目录不是微信数据目录（应包含 xwechat_files 或 WeChat Files）"}
+        if not accounts_of(root):
+            return {"ok": False, "message": "目录里没有找到账号数据（msg / FileStorage）"}
+        settings.add_manual_dir(str(root))
+        return {"ok": True, "path": str(root), "roots": detect.discover()}
+
+    def remove_root(self, body: dict) -> dict:
+        raw = (body.get("path") or "").strip()
+        settings.remove_manual_dir(raw)
+        return {"ok": True, "roots": detect.discover()}
+
+    def open_file(self, body: dict) -> dict:
+        item = db.get_file(_safe_int(body.get("id")))
+        if not item:
+            return {"ok": False, "message": "文件不存在"}
+        try:
+            _open_path(item["path"])
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": f"打开失败：{exc}"}
+
+    def reveal(self, body: dict) -> dict:
+        item = db.get_file(_safe_int(body.get("id")))
+        if not item:
+            return {"ok": False, "message": "文件不存在"}
+        try:
+            _reveal(item["path"])
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "message": f"定位失败：{exc}"}
+
+    def copy_path(self, body: dict) -> dict:
+        item = db.get_file(_safe_int(body.get("id")))
+        if not item:
+            return {"ok": False, "message": "文件不存在"}
+        return {"ok": True, "path": item["path"]}
+
+    def export(self, body: dict) -> dict:
+        ids = body.get("ids") or []
+        target = (body.get("target") or "").strip()
+        if not ids:
+            return {"ok": False, "message": "没有选择文件"}
+        if not target:
+            return {"ok": False, "message": "没有选择导出目录"}
+        folder = Path(target)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            return {"ok": False, "message": f"无法写入导出目录：{exc}"}
+
+        copied = 0
+        failed: list[str] = []
+        with EXPORT_LOCK:
+            for file_id in ids:
+                item = db.get_file(_safe_int(file_id))
+                if not item:
+                    failed.append(f"#{file_id}")
+                    continue
+                source = Path(item["path"])
+                if not source.exists():
+                    failed.append(item["name"])
+                    continue
+                try:
+                    destination = _unique_target(folder, item["name"])
+                    shutil.copy2(source, destination)
+                    copied += 1
+                except Exception:
+                    failed.append(item["name"])
+        return {"ok": True, "copied": copied, "failed": failed, "target": str(folder)}
+
+    def save_settings(self, body: dict) -> dict:
+        data = settings.save(body)
+        return {"ok": True, "settings": data}
+
+    def rescan_root(self, body: dict) -> dict:
+        return scanner.job().start(full=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "WeChatSearch/" + __version__
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):  # noqa: A003
+        pass
+
+    # ------------------------------------------------------------------ 工具
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    def _json(self, payload, status: int = 200) -> None:
+        self._send(status, _json_bytes(payload), "application/json; charset=utf-8")
+
+    def _body(self) -> dict:
+        length = _safe_int(self.headers.get("Content-Length"), 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _static(self, path: str) -> None:
+        relative = path.lstrip("/") or "index.html"
+        target = (STATIC_DIR / relative).resolve()
+        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+            target = STATIC_DIR / "index.html"
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in {"application/javascript", "application/json"}:
+            ctype += "; charset=utf-8"
+        try:
+            data = target.read_bytes()
+        except Exception:
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+        self._send(200, data, ctype)
+
+    # ------------------------------------------------------------------ 路由
+    def do_GET(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        route = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        api: Api = self.server.api  # type: ignore[attr-defined]
+        try:
+            if route == "/api/health":
+                return self._json(api.health())
+            if route == "/api/stats":
+                return self._json(api.stats())
+            if route == "/api/roots":
+                return self._json(api.roots())
+            if route == "/api/search":
+                return self._json(api.search(query))
+            if route == "/api/file":
+                return self._json(api.file(query))
+            if route == "/api/duplicates":
+                return self._json(api.duplicates())
+            if route == "/api/progress":
+                return self._json(scanner.job().snapshot())
+            if route == "/api/settings":
+                return self._json({"settings": settings.load(), "home": str(paths.home_dir())})
+            if route == "/api/preview":
+                found = api.preview(query)
+                if not found:
+                    return self._send(404, b"", "image/jpeg")
+                data, ctype = found
+                return self._send(200, data, ctype)
+            if route.startswith("/api/"):
+                return self._json({"ok": False, "message": "未知接口"}, 404)
+            return self._static(route)
+        except Exception as exc:
+            detail = traceback.format_exc(limit=4)
+            try:
+                with open(paths.log_dir() / "server.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"{detail}\n")
+            except Exception:
+                pass
+            return self._json({"ok": False, "message": f"服务端错误：{exc}"}, 500)
+
+    def do_POST(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        route = parsed.path
+        body = self._body()
+        api: Api = self.server.api  # type: ignore[attr-defined]
+        handlers = {
+            "/api/scan/start": lambda: api.scan_start(body),
+            "/api/scan/cancel": api.scan_cancel,
+            "/api/roots/add": lambda: api.add_root(body),
+            "/api/roots/remove": lambda: api.remove_root(body),
+            "/api/open": lambda: api.open_file(body),
+            "/api/reveal": lambda: api.reveal(body),
+            "/api/copy_path": lambda: api.copy_path(body),
+            "/api/export": lambda: api.export(body),
+            "/api/settings": lambda: api.save_settings(body),
+            "/api/rescan": lambda: api.rescan_root(body),
+            "/api/shutdown": lambda: {"ok": True},
+        }
+        handler = handlers.get(route)
+        if not handler:
+            return self._json({"ok": False, "message": "未知接口"}, 404)
+        try:
+            result = handler()
+            if route == "/api/shutdown":
+                self._json(result)
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return None
+            return self._json(result)
+        except Exception as exc:
+            return self._json({"ok": False, "message": f"操作失败：{exc}"}, 500)
+
+
+def serve(port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    api = Api()
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.daemon_threads = True
+    httpd.api = api  # type: ignore[attr-defined]
+    return httpd

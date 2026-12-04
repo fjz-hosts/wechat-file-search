@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Compile backend
+        run: python -m compileall -q app desktop
+
+      - name: Smoke test (import + tokenizer)
+        run: |
+          python - <<'PY'
+          from app.text import query_expr, tokens_text
+          assert "闭环" in tokens_text("闭环控制")
+          assert query_expr("闭环控制")
+          print("ok")
+          PY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check frontend syntax
+        run: |
+          node --check app/static/app.js
+          node --check desktop/electron/src/main.js
+          node --check desktop/electron/src/updater.js
+          node --check desktop/electron/src/backend.js

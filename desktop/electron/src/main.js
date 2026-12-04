@@ -1,0 +1,292 @@
+/**
+ * 微信附件检索 · 桌面端主进程。
+ *
+ * Electron 只做壳：窗口、启动/关闭本机后端、选择目录、检查更新。
+ * 真正的业务是本机 HTTP 服务（resources/backend/WeChatSearch.exe），
+ * 窗口加载 http://127.0.0.1:<port>，全程只绑 127.0.0.1。
+ */
+'use strict'
+
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require('electron')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const { Backend } = require('./backend')
+const { UpdateManager } = require('./updater')
+
+const APP_ID = 'com.fjz.wechatsearch'
+const APP_NAME = '微信附件检索'
+const ROOT_DIR = path.resolve(__dirname, '..', '..', '..')
+
+app.setAppUserModelId(APP_ID)
+app.setName(APP_NAME)
+// 桌面端日志 / 更新缓存放 %APPDATA%\微信附件检索；业务索引由后端自己放在程序目录 data 下
+const userDataDir = process.env.WXS_DESKTOP_USERDATA || path.join(app.getPath('appData'), APP_NAME)
+app.setPath('userData', userDataDir)
+
+const LOG_DIR = path.join(userDataDir, 'logs')
+const LOG_FILE = path.join(LOG_DIR, 'desktop.log')
+const STATE_FILE = path.join(userDataDir, 'window.json')
+// 索引与缓存：安装版放 %APPDATA%\微信附件检索\data（升级、卸载都不影响），
+// 开发时放仓库 data/，便于随项目清理。
+const BUSINESS_HOME = app.isPackaged ? path.join(userDataDir, 'data') : path.join(ROOT_DIR, 'data')
+
+function prepareLog() {
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true })
+    const stat = fs.statSync(LOG_FILE, { throwIfNoEntry: false })
+    if (stat && stat.size > 5 * 1024 * 1024) fs.truncateSync(LOG_FILE, 0)
+  } catch {
+    /* 日志不可用不影响启动 */
+  }
+}
+
+function log(...args) {
+  const line = `[${new Date().toISOString()}] ${args.join(' ')}`
+  try {
+    fs.appendFileSync(LOG_FILE, `${line}\n`, 'utf8')
+  } catch {
+    /* ignore */
+  }
+  if (!app.isPackaged) console.log(line)
+}
+
+prepareLog()
+
+let mainWindow = null
+let splashWindow = null
+let backend = null
+let updater = null
+let quitting = false
+let backendReady = false
+
+function loadWindowState() {
+  let saved = null
+  try {
+    saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+  } catch {
+    saved = null
+  }
+  const { workArea } = screen.getPrimaryDisplay()
+  const width = Math.min(Math.max(1024, Number(saved?.width) || 1360), workArea.width - 40)
+  const height = Math.min(Math.max(680, Number(saved?.height) || 880), workArea.height - 40)
+  let x = Number(saved?.x)
+  let y = Number(saved?.y)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    x = workArea.x + Math.round((workArea.width - width) / 2)
+    y = workArea.y + Math.round((workArea.height - height) / 2)
+  }
+  x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - width)
+  y = Math.min(Math.max(y, workArea.y), workArea.y + workArea.height - height)
+  return { width, height, x, y }
+}
+
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  try {
+    const bounds = mainWindow.getNormalBounds()
+    fs.writeFileSync(STATE_FILE, JSON.stringify(bounds), 'utf8')
+  } catch {
+    /* ignore */
+  }
+}
+
+function iconPath() {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+  ]
+  return candidates.find((item) => item && fs.existsSync(item)) || undefined
+}
+
+function createSplash() {
+  splashWindow = new BrowserWindow({
+    width: 420,
+    height: 300,
+    frame: false,
+    resizable: false,
+    show: false,
+    transparent: false,
+    backgroundColor: '#f2f7f4',
+    icon: iconPath(),
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  })
+  splashWindow.loadFile(path.join(__dirname, 'splash.html'))
+  splashWindow.once('ready-to-show', () => splashWindow && splashWindow.show())
+}
+
+function createWindow() {
+  const state = loadWindowState()
+  mainWindow = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    x: state.x,
+    y: state.y,
+    minWidth: 1024,
+    minHeight: 680,
+    show: false,
+    title: APP_NAME,
+    backgroundColor: '#f3f6f4',
+    icon: iconPath(),
+    autoHideMenuBar: true,
+    titleBarStyle: 'default',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  })
+
+  Menu.setApplicationMenu(null)
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const target = backend ? backend.url : ''
+    if (target && url.startsWith(target)) return
+    event.preventDefault()
+    if (/^https?:/i.test(url)) shell.openExternal(url)
+  })
+
+  mainWindow.on('close', saveWindowState)
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show()
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      setTimeout(() => {
+        if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close()
+        splashWindow = null
+      }, 260)
+    }
+  })
+}
+
+async function boot() {
+  createSplash()
+  backend = new Backend({
+    isPackaged: app.isPackaged,
+    rootDir: ROOT_DIR,
+    version: app.getVersion(),
+    homeDir: BUSINESS_HOME,
+    onLog: (line) => log(line),
+    onExit: (code) => {
+      if (quitting) return
+      log(`后端意外退出 code=${code}`)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        dialog.showMessageBox(mainWindow, {
+          type: 'error',
+          title: '本机服务已停止',
+          message: '索引服务意外退出',
+          detail: '可以重新启动程序；如果反复出现，请把日志目录里的 desktop.log 发给开发者。',
+          buttons: ['退出', '打开日志目录'],
+          noLink: true,
+        }).then((result) => {
+          if (result.response === 1) shell.openPath(LOG_DIR)
+          app.quit()
+        }).catch(() => app.quit())
+      }
+    },
+  })
+
+  try {
+    await backend.start()
+    backendReady = true
+  } catch (error) {
+    log(`启动后端失败：${error.message}`)
+    if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close()
+    splashWindow = null
+    const choice = await dialog.showMessageBox({
+      type: 'error',
+      title: '启动失败',
+      message: '本机索引服务启动失败',
+      detail: `${error.message}\n\n程序目录：${ROOT_DIR}\n日志目录：${LOG_DIR}`,
+      buttons: ['退出', '打开日志目录'],
+      noLink: true,
+    })
+    if (choice.response === 1) shell.openPath(LOG_DIR)
+    app.quit()
+    return
+  }
+
+  createWindow()
+  await mainWindow.loadURL(backend.url)
+  log(`界面已加载 ${backend.url}`)
+
+  updater = new UpdateManager({
+    onState: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:state', state)
+      }
+    },
+    log: (message) => log(message),
+    getWindow: () => mainWindow,
+    beforeInstall: () => {
+      if (backend) backend.stop()
+    },
+  })
+  updater.init()
+}
+
+function registerIpc() {
+  ipcMain.handle('dialog:chooseFolder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择文件夹',
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (result.canceled || !result.filePaths.length) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('shell:openPath', async (_event, target) => {
+    if (typeof target !== 'string' || !target) return { ok: false }
+    const error = await shell.openPath(target)
+    return { ok: !error, message: error }
+  })
+
+  ipcMain.handle('app:version', () => app.getVersion())
+
+  ipcMain.handle('update:check', async () => {
+    if (!updater) return { status: 'idle', message: '更新模块未就绪' }
+    await updater.check({ manual: true })
+    const state = updater.snapshot()
+    const map = {
+      checking: '正在检查更新…',
+      available: `发现新版本 v${state.version}，正在后台下载`,
+      downloading: `正在下载新版本 ${state.percent}%`,
+      downloaded: `新版本 v${state.version} 已下载，重启后生效`,
+      none: '已经是最新版本',
+      error: '暂时连不上更新服务器，不影响使用',
+    }
+    return { ...state, message: map[state.status] || state.message || '已检查' }
+  })
+}
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+
+  app.whenReady().then(() => {
+    registerIpc()
+    boot()
+  })
+
+  app.on('window-all-closed', () => {
+    app.quit()
+  })
+
+  app.on('before-quit', () => {
+    quitting = true
+    if (updater) updater.dispose()
+    if (backend) backend.stop()
+  })
+}

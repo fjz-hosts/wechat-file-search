@@ -1,0 +1,141 @@
+# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
+#
+# 用法（项目根目录）：
+#   powershell -ExecutionPolicy Bypass -File desktop\release.ps1
+#   powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 1.0.3
+#   powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Bump minor
+#
+# 说明：
+#   - 版本号默认 patch +1，自动写入 package.json 与 version_info.txt；
+#   - 构建产物发布到 GitHub Releases，客户端按「镜像 → 镜像 → GitHub 直连」顺序更新；
+#   - 发布后自动 git commit + tag + push（仓库已配置远端时）。
+param(
+    [string]$Version = "",
+    [ValidateSet("patch", "minor", "major")][string]$Bump = "patch",
+    [switch]$SkipBuild,
+    [switch]$SkipPublish,
+    [switch]$SkipGit,
+    [switch]$FullBuild,
+    [string]$Repo = "fjz-hosts/wechat-file-search"
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Set-Location $root
+
+$pkgPath = "desktop/electron/package.json"
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$FeedUrl = "https://gh.monlor.com/https://github.com/$Repo/releases/latest/download/"
+
+Write-Host "=============================================="
+Write-Host " 微信附件检索 · 发版  $Repo"
+Write-Host "=============================================="
+
+# ---- 1. 版本号 ----
+$pkg = [System.IO.File]::ReadAllText($pkgPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+$current = [version]$pkg.version
+if ($Version) {
+    $next = [version]$Version
+} else {
+    switch ($Bump) {
+        "major" { $next = [version]::new($current.Major + 1, 0, 0) }
+        "minor" { $next = [version]::new($current.Major, $current.Minor + 1, 0) }
+        default { $next = [version]::new($current.Major, $current.Minor, $current.Build + 1) }
+    }
+}
+$version = $next.ToString(3)
+
+$text = [System.IO.File]::ReadAllText($pkgPath, [System.Text.Encoding]::UTF8)
+$text = [regex]::Replace($text, '("version"\s*:\s*")[^"]*(")', ('${1}' + $version + '${2}'), 1)
+$idx = $text.IndexOf('"publish"')
+if ($idx -lt 0) { throw "package.json 里找不到 build.publish" }
+$head = $text.Substring(0, $idx)
+$tail = $text.Substring($idx)
+$tail = [regex]::Replace(
+    $tail,
+    '"publish"\s*:\s*\[.*?\]',
+    '"publish": [' + "`n      {`n        `"provider`": `"generic`",`n        `"url`": `"$FeedUrl`"`n      }`n    ]",
+    [System.Text.RegularExpressions.RegexOptions]::Singleline)
+[System.IO.File]::WriteAllText($pkgPath, $head + $tail, $utf8)
+Write-Host "版本号：$($current.ToString(3)) → $version"
+
+# version_info.txt 同步
+$viPath = "desktop/version_info.txt"
+$vi = [System.IO.File]::ReadAllText($viPath, [System.Text.Encoding]::UTF8)
+$parts = $version.Split(".")
+$quad = "$($parts[0]), $($parts[1]), $($parts[2]), 0"
+$vi = [regex]::Replace($vi, "filevers=\([^)]*\)", "filevers=($quad)")
+$vi = [regex]::Replace($vi, "prodvers=\([^)]*\)", "prodvers=($quad)")
+$vi = [regex]::Replace($vi, "'FileVersion', '[^']*'", "'FileVersion', '$version.0'")
+$vi = [regex]::Replace($vi, "'ProductVersion', '[^']*'", "'ProductVersion', '$version.0'")
+[System.IO.File]::WriteAllText($viPath, $vi, $utf8)
+
+# ---- 2. 打包 ----
+if (-not $SkipBuild) {
+    $args = @("-ExecutionPolicy", "Bypass", "-File", "desktop\build.ps1")
+    if (-not $FullBuild) { $args += "-OnlyElectron" }
+    & powershell @args
+    if ($LASTEXITCODE -ne 0) { throw "打包失败，未发布。" }
+}
+
+# ---- 3. 让 latest.yml 指向国内加速源（兼容旧客户端）----
+$cdnPrefix = "https://gh.monlor.com/https://github.com/$Repo/releases/download/v$version/"
+$ymlPath = "release/latest.yml"
+$exeName = "wechat-file-search-Setup-$version.exe"
+$yml = [System.IO.File]::ReadAllText($ymlPath, [System.Text.Encoding]::UTF8)
+$yml = [regex]::Replace($yml, "(?m)^(\s*-\s*)url:\s*" + [regex]::Escape($exeName) + "\s*$", ('${1}url: ' + $cdnPrefix + $exeName))
+$yml = [regex]::Replace($yml, "(?m)^path:\s*" + [regex]::Escape($exeName) + "\s*$", ('path: ' + $cdnPrefix + $exeName))
+[System.IO.File]::WriteAllText($ymlPath, $yml, $utf8)
+
+$setup = "release/wechat-file-search-Setup-$version.exe"
+if (-not (Test-Path $setup)) { throw "找不到安装包 $setup" }
+Write-Host ("安装包：{0}  {1} MB" -f $setup, [math]::Round((Get-Item $setup).Length / 1MB, 1))
+
+# ---- 4. 发布 ----
+if (-not $SkipPublish) {
+    & powershell -ExecutionPolicy Bypass -File "desktop\publish.ps1" -Repo $Repo
+    if ($LASTEXITCODE -ne 0) { throw "发布失败。" }
+
+    Write-Host ""
+    Write-Host ">>> 校验国内镜像 $FeedUrl"
+    $probe = $null
+    foreach ($i in 1..6) {
+        try {
+            $resp = Invoke-WebRequest "$($FeedUrl)latest.yml" -UseBasicParsing -TimeoutSec 20
+            $probe = if ($resp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
+            break
+        } catch { Start-Sleep -Seconds 3 }
+    }
+    if (-not $probe) {
+        Write-Warning "镜像暂时取不到 latest.yml（GitHub 已发布，镜像可能有缓存）。"
+    } elseif ($probe -notmatch "version:\s*$([regex]::Escape($version))") {
+        Write-Warning "镜像上的 latest.yml 还不是 $version（GitHub 已发布，稍后同步）。"
+    } else {
+        Write-Host "  镜像已同步：version=$version"
+    }
+}
+
+# ---- 5. 提交版本号并打标签 ----
+if (-not $SkipGit) {
+    & git rev-parse --is-inside-work-tree *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $remote = & git remote
+        & git add "desktop/electron/package.json" "desktop/version_info.txt"
+        & git commit -m "chore(release): v$version" | Out-Host
+        if ($LASTEXITCODE -eq 0) {
+            & git tag -f "v$version"
+            if ($remote -contains "origin") {
+                & git push origin HEAD
+                & git push origin "v$version" --force
+            }
+        }
+    } else {
+        Write-Host "（当前目录不是 git 仓库，跳过自动提交）"
+    }
+}
+
+Write-Host ""
+Write-Host "全部完成：v$version"
+Write-Host "  Release  : https://github.com/$Repo/releases/tag/v$version"
+Write-Host "  国内加速 : $($FeedUrl)latest.yml"
+Write-Host "  已装旧版的用户下次启动会自动检测并更新。"
