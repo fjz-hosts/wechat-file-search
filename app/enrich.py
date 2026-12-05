@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import os
 import re
 import shutil
@@ -52,6 +53,8 @@ def cover_path(file_id: int) -> Path:
 # --------------------------------------------------------------------- OCR
 _OCR_ENGINE = None
 _OCR_FAILED = False
+_OCR_LOCK = threading.RLock()
+_OCR_SERVER: dict[str, Any] | None = None
 
 
 def _ocr_engine():
@@ -89,43 +92,79 @@ async def _ocr_async(image_path: str) -> str:
     return text.strip()
 
 
-def ocr_image(image_path: Path, timeout: float = 10.0) -> str:
-    """在独立子进程里做 OCR：个别图片会让 Windows OCR 卡死，超时就杀掉跳过。"""
+def ocr_image(image_path: Path, timeout: float = 15.0) -> str:
+    """通过常驻 OCR 子进程识别；单张超时就杀掉子进程跳过，不影响后面的图片。"""
     if _ocr_engine() is None:
         return ""
-    fd, out_name = tempfile.mkstemp(prefix="weseek-ocr-", suffix=".txt")
-    os.close(fd)
-    try:
-        if getattr(sys, "frozen", False):
-            command = [sys.executable, "--ocr-worker", str(image_path), out_name]
-        else:
-            command = [sys.executable, "-m", "app.ocr_worker", str(image_path), out_name]
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            try:
-                process.wait(timeout=3)
-            except Exception:
-                pass
-            _log(f"OCR 超时，跳过：{image_path}")
-            return ""
-        if process.returncode != 0:
-            return ""
-        return Path(out_name).read_text(encoding="utf-8", errors="ignore").strip()
-    except Exception:
+    with _OCR_LOCK:
+        server = _OCR_SERVER
+        if server is None or server["process"].poll() is not None:
+            server = _start_ocr_server()
+        server["seq"] += 1
+        rid = f"{os.getpid()}-{server['seq']}-{int(time.time() * 1000)}"
+        workdir: Path = server["dir"]
+        request = workdir / f"req-{rid}.json"
+        response = workdir / f"res-{rid}.json"
+        _atomic_write(request, json.dumps({"id": rid, "image": str(image_path)}, ensure_ascii=False))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if response.exists():
+                try:
+                    text = json.loads(response.read_text(encoding="utf-8")).get("text", "")
+                except Exception:
+                    text = ""
+                response.unlink(missing_ok=True)
+                return str(text or "").strip()
+            if server["process"].poll() is not None:
+                _stop_ocr_server_locked()
+                return ""
+            time.sleep(0.05)
+        request.unlink(missing_ok=True)
+        _stop_ocr_server_locked()
+        _log(f"OCR 超时，跳过：{image_path}")
         return ""
-    finally:
-        try:
-            os.remove(out_name)
-        except OSError:
-            pass
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _start_ocr_server() -> dict[str, Any]:
+    global _OCR_SERVER
+    workdir = Path(tempfile.mkdtemp(prefix="weseek-ocr-srv-"))
+    if getattr(sys, "frozen", False):
+        command = [sys.executable, "--ocr-worker", "--server", str(workdir)]
+    else:
+        command = [sys.executable, "-m", "app.ocr_worker", "--server", str(workdir)]
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    _OCR_SERVER = {"process": process, "dir": workdir, "seq": 0}
+    return _OCR_SERVER
+
+
+def _stop_ocr_server_locked() -> None:
+    global _OCR_SERVER
+    server = _OCR_SERVER
+    _OCR_SERVER = None
+    if server is None:
+        return
+    try:
+        server["process"].kill()
+        server["process"].wait(timeout=3)
+    except Exception:
+        pass
+    shutil.rmtree(server["dir"], ignore_errors=True)
+
+
+def stop_ocr_server() -> None:
+    with _OCR_LOCK:
+        _stop_ocr_server_locked()
 
 
 # ------------------------------------------------------------------ 图片处理
@@ -409,6 +448,8 @@ class EnrichJob:
         except Exception as exc:
             _log(traceback.format_exc(limit=4))
             self._patch(running=False, stage="error", message=f"识别失败：{exc}", finished_at=time.time())
+        finally:
+            stop_ocr_server()
 
     def _mark_need_key(self, ids: list[int]) -> None:
         for file_id in ids:

@@ -1,7 +1,7 @@
 {
   "name": "weseek",
   "productName": "WeSeek",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "微信附件与聊天记录本地检索工具（Windows 桌面端）",
   "author": {
     "name": "fjz"
