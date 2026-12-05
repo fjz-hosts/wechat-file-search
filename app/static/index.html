@@ -48,6 +48,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <nav class="nav">
       <a class="nav-item" data-view="overview" href="#/overview"><svg><use href="#i-home"/></svg>概览</a>
       <a class="nav-item" data-view="search" href="#/search"><svg><use href="#i-search"/></svg>文件检索</a>
+      <a class="nav-item" data-view="chat" href="#/chat"><svg><use href="#i-search"/></svg>聊天记录</a>
       <a class="nav-item" data-view="dupes" href="#/dupes"><svg><use href="#i-layer"/></svg>重复文件<span class="nav-badge" id="dupeBadge" hidden>0</span></a>
       <a class="nav-item" data-view="settings" href="#/settings"><svg><use href="#i-settings"/></svg>设置</a>
     </nav>
@@ -209,6 +210,27 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <div class="dupe-list" id="dupeList"></div>
     </section>
 
+    <!-- 聊天记录 -->
+    <section class="view" id="view-chat">
+      <div class="view-head compact">
+        <div>
+          <h1>聊天记录</h1>
+          <p class="sub" id="chatSub">只读本机聊天库，不上传、不改动微信数据</p>
+        </div>
+        <button class="btn ghost" id="chatReload"><svg><use href="#i-refresh"/></svg>重新连接</button>
+      </div>
+      <div class="chat-layout">
+        <aside class="chat-side">
+          <input class="input" id="chatFilter" placeholder="筛选会话…" autocomplete="off">
+          <div class="chat-sessions" id="chatSessions"></div>
+        </aside>
+        <div class="chat-main">
+          <div class="chat-head" id="chatHead">选择左侧会话查看消息</div>
+          <div class="chat-msgs" id="chatMsgs"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- 设置 -->
     <section class="view" id="view-settings">
       <div class="view-head">
@@ -258,6 +280,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <div>
             <strong>图片解密</strong>
             <p id="keyStatus">正在检查密钥…</p>
+            <p class="hint-steps">获取方法：打开微信 → 点开任意聊天的两张图片看大图 → 微信不要关 → 回来点「提取密钥」。仍失败就用手动填写。</p>
           </div>
           <button class="btn ghost sm" id="extractKeyBtn">提取密钥</button>
         </div>

@@ -88,7 +88,7 @@ def _candidate_keys(blob: bytes) -> set[bytes]:
     return found
 
 
-def scan_process_memory(pid: int, sample: bytes, max_bytes: int = 2 * 1024 ** 3) -> bytes | None:
+def scan_process_memory(pid: int, sample: bytes, max_bytes: int = 2 * 1024 ** 3, private_only: bool = False) -> bytes | None:
     """在指定进程里找能解开 sample 首块的 16 字节 ASCII 密钥。"""
     if AES is None:
         return None
@@ -111,6 +111,7 @@ def scan_process_memory(pid: int, sample: bytes, max_bytes: int = 2 * 1024 ** 3)
                 and not (mbi.Protect & PAGE_GUARD)
                 and not (mbi.Protect & PAGE_NOACCESS)
                 and (mbi.Protect & 0xFF) in READABLE
+                and (not private_only or mbi.Type == 0x20000)
             )
             if readable and 0 < size <= 512 * 1024 * 1024:
                 offset = 0
@@ -137,7 +138,8 @@ def scan_process_memory(pid: int, sample: bytes, max_bytes: int = 2 * 1024 ** 3)
     return None
 
 
-def find_image_key(sample_dat: Path, process_names=("Weixin.exe", "WeChat.exe")) -> bytes | None:
+def find_image_key(sample_dat: Path, process_names=("Weixin.exe", "WeChat.exe"), monitor_seconds: int = 0) -> bytes | None:
+    """monitor_seconds > 0 时进入监听模式：反复扫描，直到命中或超时。"""
     data = sample_dat.read_bytes()
     if not is_v2(data):
         return None
@@ -149,28 +151,35 @@ def find_image_key(sample_dat: Path, process_names=("Weixin.exe", "WeChat.exe"))
         if _aes_ok(key, block):
             return key
     import subprocess
+    import time
 
-    for name in process_names:
-        try:
-            out = subprocess.run(
-                ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            ).stdout or ""
-        except Exception:
-            continue
-        for line in out.splitlines():
-            parts = [p.strip('"') for p in line.split('","')]
-            if len(parts) >= 2 and parts[0].lower() == name.lower():
-                try:
-                    pid = int(parts[1])
-                except ValueError:
-                    continue
-                key = scan_process_memory(pid, block)
-                if key:
-                    return key
-    return None
+    deadline = time.time() + max(0, monitor_seconds)
+    first = True
+    while True:
+        for name in process_names:
+            try:
+                out = subprocess.run(
+                    ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                ).stdout or ""
+            except Exception:
+                continue
+            for line in out.splitlines():
+                parts = [p.strip('"') for p in line.split('","')]
+                if len(parts) >= 2 and parts[0].lower() == name.lower():
+                    try:
+                        pid = int(parts[1])
+                    except ValueError:
+                        continue
+                    key = scan_process_memory(pid, block, private_only=not first)
+                    if key:
+                        return key
+        first = False
+        if time.time() >= deadline:
+            return None
+        time.sleep(1.5)
 
 
 def decode(data: bytes, aes_key: bytes | None) -> tuple[bytes, str]:

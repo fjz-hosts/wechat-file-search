@@ -21,6 +21,9 @@ const state = {
   progress: null,
   version: '1.0.0',
   scanning: false,
+  chatLoaded: false,
+  chatSessions: [],
+  chatCurrent: '',
   engine: '',
 }
 
@@ -138,6 +141,7 @@ function setView(view, push = true) {
   if (push && location.hash !== `#/${view}`) history.replaceState(null, '', `#/${view}`)
   if (view === 'overview') loadStats()
   if (view === 'dupes') loadDuplicates()
+  if (view === 'chat' && !state.chatLoaded) loadChat()
   if (view === 'settings') loadCleanup()
   if (view === 'settings') renderSettings()
   if (view === 'search') {
@@ -453,6 +457,11 @@ async function openDetail(id) {
       <div style="font-size:12.5px;margin-top:8px;color:#8a968f">${
         needKey ? '图片已加密，需要先提取微信图片密钥' : '这张图片暂时无法解密'
       }</div>
+      <div class="key-steps">
+        1. 打开微信，点开任意聊天里的两张图片，看到大图<br>
+        2. 微信不要关，回到这里点下面按钮<br>
+        3. 仍失败就手动粘贴 32 位密钥（设置 → 图片与视频）
+      </div>
       <button class="btn ghost sm" style="margin-top:10px" id="detailExtractKey">提取密钥并识别</button>
     </div>`
   } else {
@@ -499,7 +508,7 @@ async function openDetail(id) {
       keyBtn.textContent = '正在读取密钥…'
       const result = await api('/api/key/extract', { method: 'POST', body: '{}' })
       if (!result.ok) {
-        toast(result.message || '提取失败', 'error')
+        alert(`没有读到密钥。\n\n正确操作：\n1. 打开微信，点开任意聊天里的两张图片，看到大图；\n2. 微信不要关；\n3. 回到这里再点「提取密钥」。\n\n仍然失败的话：设置 → 图片与视频 → 手动填写 32 位十六进制密钥。`)
         keyBtn.disabled = false
         keyBtn.textContent = '重试提取'
         return
@@ -699,7 +708,7 @@ function renderMediaStatus(data) {
   const key = data.key || {}
   $('#keyStatus').textContent = key.has_key
     ? `已获取密钥（${key.masked}），新图片会自动解密`
-    : '尚未获取密钥。打开微信查看两张图片后，点右侧「提取密钥」'
+    : '程序已在后台自动尝试，你只要在微信里正常点开图片即可，不用点按钮；急用可点「立即重试」'
   const enrich = data.enrich || {}
   $('#enrichStatus').textContent = enrich.running
     ? enrich.message || `正在识别 ${enrich.done || 0}/${enrich.total || 0}`
@@ -780,6 +789,65 @@ async function startScan(full = false, silent = false) {
   setTimeout(() => pollProgress(), 300)
 }
 
+/* ------------------------------------------------------------------ 聊天记录 */
+async function loadChat(force = false) {
+  if (force) state.chatLoaded = false
+  $('#chatSub').textContent = '正在连接聊天库…'
+  const data = await api(force ? '/api/chat/sessions?r=1' : '/api/chat/sessions')
+  if (!data) return
+  state.chatLoaded = true
+  state.chatSessions = data.sessions || []
+  $('#chatSub').textContent = data.ok
+    ? `账号 ${data.account || ''} · ${state.chatSessions.length} 个会话 · 只读，不上传`
+    : `未连接：${data.message || '请确认微信已登录并运行'}`
+  renderChatSessions()
+}
+
+function renderChatSessions() {
+  const box = $('#chatSessions')
+  const kw = ($('#chatFilter').value || '').trim().toLowerCase()
+  const list = state.chatSessions.filter((s) => !kw || String(s.username || '').toLowerCase().includes(kw) || String(s.summary || '').toLowerCase().includes(kw))
+  if (!list.length) {
+    box.innerHTML = '<div class="chat-empty">没有匹配的会话</div>'
+    return
+  }
+  box.innerHTML = list
+    .map((s) => {
+      const name = s.username || '未知会话'
+      const when = s.last_time ? String(s.last_time) : ''
+      return `<button class="chat-item${state.chatCurrent === name ? ' active' : ''}" data-session="${esc(name)}">
+        <div class="chat-item-top"><span class="chat-name">${esc(name)}</span><span class="chat-time">${esc(when)}</span></div>
+        <div class="chat-item-sub">${esc(s.summary || '')}</div>
+      </button>`
+    })
+    .join('')
+  box.querySelectorAll('.chat-item').forEach((node) => {
+    node.addEventListener('click', () => openChat(node.dataset.session))
+  })
+}
+
+async function openChat(session) {
+  state.chatCurrent = session
+  renderChatSessions()
+  $('#chatHead').textContent = session
+  $('#chatMsgs').innerHTML = '<div class="chat-empty">正在读取消息…</div>'
+  const data = await api(`/api/chat/messages?session=${encodeURIComponent(session)}`)
+  const rows = (data && data.messages) || []
+  if (!rows.length) {
+    $('#chatMsgs').innerHTML = '<div class="chat-empty">这个会话暂时读不到消息</div>'
+    return
+  }
+  $('#chatMsgs').innerHTML = rows
+    .map((m) => {
+      const text = m.content ?? m.text ?? m.message ?? ''
+      const sender = m.sender ?? m.talker ?? ''
+      const time = m.time ?? m.create_time ?? ''
+      return `<div class="chat-row"><div class="chat-meta">${esc(String(sender))}${time ? ' · ' + esc(String(time)) : ''}</div><div class="chat-text">${esc(String(text))}</div></div>`
+    })
+    .join('')
+  $('#chatMsgs').scrollTop = $('#chatMsgs').scrollHeight
+}
+
 /* ------------------------------------------------------------------ 初始化 */
 function bindEvents() {
   $$('.nav-item').forEach((node) => {
@@ -809,8 +877,10 @@ function bindEvents() {
       runSearch(true)
     }
   })
-  $('#clearSearch').addEventListener('click', () => {
-    input.value = ''
+  $('#chatReload').addEventListener('click', () => loadChat(true))
+  $('#chatFilter').addEventListener('input', renderChatSessions)
+
+  $('#clearSearch').addEventListener('click', () => {    input.value = ''
     state.q = ''
     $('#clearSearch').hidden = true
     runSearch(true)
@@ -940,7 +1010,7 @@ function bindEvents() {
     btn.disabled = false
     btn.textContent = '提取密钥'
     if (!data.ok) {
-      toast(data.message || '没有找到密钥', 'error')
+      alert('没有读到密钥。\n\n正确操作：\n1. 打开微信，点开任意聊天里的两张图片，看到大图；\n2. 微信不要关；\n3. 回到这里再点「提取密钥」。\n\n仍然失败就在下方手动填写 32 位十六进制密钥。')
       return
     }
     toast(`已获取密钥 ${data.masked}，开始识别图片`)

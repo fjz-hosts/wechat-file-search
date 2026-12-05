@@ -1,4 +1,4 @@
-# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
+﻿# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
 #
 # 用法（项目根目录）：
 #   powershell -ExecutionPolicy Bypass -File desktop\release.ps1
@@ -148,5 +148,14 @@ Write-Host "全部完成：v$version"
 Write-Host "  Release  : https://github.com/$Repo/releases/tag/v$version"
 Write-Host "  国内加速 : $($FeedUrl)latest.yml"
 Write-Host "  已装旧版的用户下次启动会自动检测并更新。"
+
+# ---- 6. 清理旧安装包，只保留当前版本 ----
+Get-ChildItem "release" -Filter "*Setup-*.exe" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike "*$version*" } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem "release" -Filter "*Setup-*.blockmap" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike "*$version*" } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+Write-Host "  已清理 release 目录中的旧版本安装包"
 
 
