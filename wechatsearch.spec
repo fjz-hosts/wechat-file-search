@@ -3,7 +3,8 @@ from PyInstaller.utils.hooks import collect_submodules
 
 datas = [("app/static", "app/static")]
 binaries = []
-hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES"]
+hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
+                 "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client"]
 for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",
             "winrt.windows.storage", "winrt.windows.storage.streams",
             "winrt.windows.foundation", "winrt.windows.globalization"):

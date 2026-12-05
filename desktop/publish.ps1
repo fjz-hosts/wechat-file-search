@@ -1,4 +1,4 @@
-# 把安装包发布到 GitHub Releases（自动更新靠它）
+﻿# 把安装包发布到 GitHub Releases（自动更新靠它）
 # 前置：安装 GitHub CLI 并登录一次（gh auth login）
 # 用法：powershell -ExecutionPolicy Bypass -File desktop\publish.ps1 -Repo fjz-hosts/wechat-file-search
 param(
@@ -31,7 +31,10 @@ if (-not $Notes) {
     $Notes = @"
 WeSeek v$version
 
-- 一期：文件索引底座（自动探测 / 扫描 / 中文全文检索 / 重复文件 / 导出）
+- 聊天记录：只读查看单聊/群聊，显示昵称、时间、文本与图片/文件等消息类型
+- 图片：自动派生密钥解密，支持 wxgf 转码，OCR 文字可检索
+- 数据后台：账号 / 反馈 / 匿名统计 + 管理员数据面板
+- 修复：升级后误连旧版后端，导致左下角版本号不对、聊天记录提示未知接口
 - 安装后程序会在启动时自动检查更新
 "@
 }

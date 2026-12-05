@@ -41,13 +41,14 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
       <div class="brand-text">
         <strong>WeSeek</strong>
-        <span>本地只读 · 不联网</span>
+        <span>本地只读 · 数据留在本机</span>
       </div>
     </div>
 
     <nav class="nav">
       <a class="nav-item" data-view="overview" href="#/overview"><svg><use href="#i-home"/></svg>概览</a>
       <a class="nav-item" data-view="search" href="#/search"><svg><use href="#i-search"/></svg>文件检索</a>
+      <a class="nav-item" data-view="chat" href="#/chat"><svg><use href="#i-search"/></svg>聊天记录</a>
       <a class="nav-item" data-view="dupes" href="#/dupes"><svg><use href="#i-layer"/></svg>重复文件<span class="nav-badge" id="dupeBadge" hidden>0</span></a>
       <a class="nav-item" data-view="settings" href="#/settings"><svg><use href="#i-settings"/></svg>设置</a>
     </nav>
@@ -209,12 +210,33 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <div class="dupe-list" id="dupeList"></div>
     </section>
 
+    <!-- 聊天记录 -->
+    <section class="view" id="view-chat">
+      <div class="view-head compact">
+        <div>
+          <h1>聊天记录</h1>
+          <p class="sub" id="chatSub">只读本机聊天库，不上传、不改动微信数据</p>
+        </div>
+        <button class="btn ghost" id="chatReload"><svg><use href="#i-refresh"/></svg>重新连接</button>
+      </div>
+      <div class="chat-layout">
+        <aside class="chat-side">
+          <input class="input" id="chatFilter" placeholder="筛选会话…" autocomplete="off">
+          <div class="chat-sessions" id="chatSessions"></div>
+        </aside>
+        <div class="chat-main">
+          <div class="chat-head" id="chatHead">选择左侧会话查看消息</div>
+          <div class="chat-msgs" id="chatMsgs"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- 设置 -->
     <section class="view" id="view-settings">
       <div class="view-head">
         <div>
           <h1>设置</h1>
-          <p class="sub">所有配置只保存在本机，程序默认不联网</p>
+          <p class="sub">所有配置只保存在本机；不上传文件、搜索词与聊天内容</p>
         </div>
       </div>
 
@@ -253,18 +275,130 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
 
       <div class="panel">
+        <div class="panel-head"><h2>账号与反馈</h2><span class="tag muted-tag" id="cloudBadge">未配置</span></div>
+        <p class="panel-desc">账号只用于反馈回复与统计归属；文件名、搜索词、聊天内容和原始文件都不会上传。</p>
+
+        <div class="cloud-note" id="cloudUnconfigured" hidden>
+          <strong>数据后台尚未配置</strong>
+          <p>当前版本保持完全离线。部署 server/ 后把地址填入 desktop/electron/src/api-config.js 即可启用账号与反馈。</p>
+        </div>
+
+        <div id="cloudLoggedOut" hidden>
+          <div class="cloud-form">
+            <input class="text-input sm" id="cloudAccount" placeholder="邮箱或用户名" autocomplete="username" />
+            <input class="text-input sm" id="cloudPassword" type="password" placeholder="密码" autocomplete="current-password" />
+            <button class="btn primary sm" id="cloudLoginBtn">登录</button>
+          </div>
+          <div class="cloud-links">
+            <button class="link-btn" id="cloudShowRegister">注册账号</button>
+            <button class="link-btn" id="cloudShowReset">忘记密码</button>
+          </div>
+
+          <div class="cloud-subform" id="cloudRegisterForm" hidden>
+            <div class="panel-head"><h3>注册账号</h3></div>
+            <div class="cloud-form">
+              <input class="text-input sm" id="regEmail" placeholder="邮箱（接收验证码）" autocomplete="email" />
+              <button class="btn ghost sm" id="regSendCode">发送验证码</button>
+              <input class="text-input sm" id="regCode" placeholder="6 位验证码" maxlength="6" />
+            </div>
+            <div class="cloud-form">
+              <input class="text-input sm" id="regUsername" placeholder="用户名（2–20 位）" />
+              <input class="text-input sm" id="regPassword" type="password" placeholder="密码（至少 6 位）" />
+              <button class="btn primary sm" id="regSubmit">注册并登录</button>
+            </div>
+            <p class="muted">没有配置发信邮箱时注册会提示「未配置发信邮箱」，可改用管理员创建的账号登录。</p>
+          </div>
+
+          <div class="cloud-subform" id="cloudResetForm" hidden>
+            <div class="panel-head"><h3>找回密码</h3></div>
+            <div class="cloud-form">
+              <input class="text-input sm" id="resetEmail" placeholder="注册邮箱" autocomplete="email" />
+              <button class="btn ghost sm" id="resetSendCode">发送验证码</button>
+              <input class="text-input sm" id="resetCode" placeholder="6 位验证码" maxlength="6" />
+            </div>
+            <div class="cloud-form">
+              <input class="text-input sm" id="resetPassword" type="password" placeholder="新密码（至少 6 位）" />
+              <button class="btn primary sm" id="resetSubmit">重置密码</button>
+            </div>
+          </div>
+          <p class="cloud-msg" id="cloudMessage"></p>
+        </div>
+
+        <div id="cloudLoggedIn" hidden>
+          <div class="setting-row">
+            <div>
+              <strong id="cloudUserName">—</strong>
+              <p id="cloudUserMeta">已登录</p>
+            </div>
+            <button class="btn ghost sm" id="cloudLogoutBtn">退出登录</button>
+          </div>
+
+          <div class="feedback-box">
+            <div class="panel-head"><h3>提交反馈</h3><span class="muted">管理员回复会显示在下方</span></div>
+            <div class="feedback-controls">
+              <select class="select" id="feedbackType">
+                <option value="bug">故障 / BUG</option>
+                <option value="feature">功能建议</option>
+                <option value="experience">体验问题</option>
+                <option value="other">其他</option>
+              </select>
+              <select class="select" id="feedbackRating">
+                <option value="0">不评分</option>
+                <option value="5">★★★★★ 非常好</option>
+                <option value="4">★★★★ 好</option>
+                <option value="3">★★★ 一般</option>
+                <option value="2">★★ 较差</option>
+                <option value="1">★ 很差</option>
+              </select>
+              <input class="text-input sm" id="feedbackContact" placeholder="联系方式（可选）" />
+            </div>
+            <textarea class="text-area" id="feedbackContent" rows="3" placeholder="遇到什么问题，或希望增加什么功能？（至少 5 个字）"></textarea>
+            <div class="feedback-actions">
+              <span class="muted">不会自动附带文件名、路径或聊天内容</span>
+              <button class="btn primary sm" id="feedbackSubmit">提交反馈</button>
+            </div>
+          </div>
+
+          <div class="feedback-list-head">
+            <strong>我的反馈</strong>
+            <button class="link-btn" id="feedbackRefresh">刷新</button>
+          </div>
+          <div class="feedback-list" id="feedbackList"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>数据统计</h2><span class="tag muted-tag" id="telemetryBadge">—</span></div>
+        <div class="setting-row">
+          <div>
+            <strong>匿名使用统计</strong>
+            <p>只上报事件次数、类型、成功/失败、耗时与版本；不上传文件名、搜索词、路径或聊天内容。关闭后立即停止上报。</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="telemetryEnabled" /><span></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>管理员数据面板</strong>
+            <p>在浏览器打开数据后台，查看设备、功能使用、反馈与质量数据。</p>
+          </div>
+          <button class="btn ghost sm" id="openAdminBtn">打开数据面板</button>
+        </div>
+      </div>
+
+      <div class="panel">
         <div class="panel-head"><h2>图片与视频</h2><span class="tag muted-tag" id="mediaBadge">—</span></div>
         <div class="setting-row">
           <div>
             <strong>图片解密</strong>
             <p id="keyStatus">正在检查密钥…</p>
+            <p class="hint-steps">4.x 会自动从账号配置派生密钥，无需先看图片；若失败，再在微信里点开任意聊天图片后回来重试，或手动填写 32 位十六进制密钥。</p>
           </div>
           <button class="btn ghost sm" id="extractKeyBtn">提取密钥</button>
         </div>
         <div class="setting-row">
           <div>
             <strong>手动填写密钥</strong>
-            <p>若自动提取失败：在微信里双击查看两张聊天图片后再提取，或粘贴 32 位十六进制密钥</p>
+            <p>若自动派生失败：在微信里点开任意聊天图片后再提取，或粘贴 32 位十六进制密钥</p>
           </div>
           <div class="inline-form">
             <input class="text-input sm" id="keyInput" maxlength="32" placeholder="32 位十六进制" spellcheck="false" />
@@ -317,7 +451,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <div class="setting-row">
           <div>
             <strong>WeSeek</strong>
-            <p>纯本地、只读、默认不联网；不上传任何文件与聊天记录。</p>
+            <p>纯本地、只读；不上传任何文件、搜索词与聊天记录。</p>
           </div>
           <button class="btn ghost sm" id="checkUpdateBtn2">检查更新</button>
         </div>

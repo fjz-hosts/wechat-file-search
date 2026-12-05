@@ -18,3 +18,10 @@ desktop/electron/*.log
 # 本地设置
 .env
 *.local
+
+# 部署上下文（只含 projectId / region 等非敏感值）
+.tmp/
+
+# 工具缓存
+.codegraph/
+.trae-html-share-packages/

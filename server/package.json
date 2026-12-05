@@ -1,0 +1,23 @@
+{
+  "name": "weseek-data-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WeSeek · 账号 / 反馈 / 使用统计服务与管理员后台",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "bcryptjs": "2.4.3",
+    "dotenv": "16.4.7",
+    "express": "4.21.2",
+    "jsonwebtoken": "9.0.2",
+    "nodemailer": "6.9.16",
+    "pg": "8.13.1"
+  }
+}
+

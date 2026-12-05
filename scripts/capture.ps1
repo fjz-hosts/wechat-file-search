@@ -1,4 +1,4 @@
-# Capture the main window of a process (DPI aware).
+﻿# Capture the main window of a process (DPI aware).
 param(
     [string]$ProcessName = "electron",
     [string]$Out = "$env:TEMP\shot-window.png"

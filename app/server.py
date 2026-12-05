@@ -13,7 +13,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, cleanup, db, detect, enrich, imagecrypt, paths, scanner, settings
+from . import __version__, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, scanner, settings
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -227,6 +227,12 @@ class Api:
         return {"ok": True, "has_key": len(key) == 32, "masked": f"{key[:4]}…{key[-4:]}" if len(key) == 32 else "", "ocr": bool(conf.get("ocr_enabled"))}
 
     def key_extract(self) -> dict:
+        # 4.x：先让聊天组件用 cfgDword + wxid 确定性派生，秒级完成，不需要先看图
+        quick = imagecrypt.detect_key_via_chat()
+        if quick:
+            settings.save({"image_key": quick})
+            enrich.job().start()
+            return {"ok": True, "masked": f"{quick[:4]}…{quick[-4:]}"}
         conn = db.connect()
         try:
             row = conn.execute("SELECT path FROM files WHERE category='图片' ORDER BY mtime DESC LIMIT 1").fetchone()
@@ -235,7 +241,7 @@ class Api:
         if not row:
             return {"ok": False, "message": "索引里还没有图片，先扫描一次"}
         try:
-            key = imagecrypt.find_image_key(Path(row["path"]))
+            key = imagecrypt.find_image_key(Path(row["path"]), monitor_seconds=75)
         except Exception as exc:
             return {"ok": False, "message": f"读取密钥失败：{exc}"}
         if not key:
@@ -441,6 +447,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, b"", "image/jpeg")
                 data, ctype = found
                 return self._send(200, data, ctype)
+            if route == "/api/chat/status":
+                return self._json(chat_source.connect())
+            if route == "/api/chat/sessions":
+                st = chat_source.connect()
+                return self._json({"ok": st.get("ok", False), "account": st.get("account", ""),
+                                   "account_name": st.get("account_name", ""),
+                                   "message": st.get("message", ""), "sessions": chat_source.sessions()})
+            if route == "/api/chat/messages":
+                sid = urllib.parse.parse_qs(parsed.query).get("session", [""])[0]
+                return self._json({"ok": True, "session": sid,
+                                   "messages": chat_source.messages(sid, limit=500)})
             if route.startswith("/api/"):
                 return self._json({"ok": False, "message": "未知接口"}, 404)
             return self._static(route)
@@ -492,6 +509,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": f"操作失败：{exc}"}, 500)
 
 
+def _key_watcher() -> None:
+    """后台自动取图片密钥：不点按钮也能拿到。微信查看图片后 20 秒内自动捕获。"""
+    import time
+
+    while True:
+        time.sleep(60)
+        try:
+            conf = settings.load()
+            if len(str(conf.get("image_key") or "")) == 32:
+                time.sleep(600)
+                continue
+            quick = imagecrypt.detect_key_via_chat()
+            if quick:
+                settings.save({"image_key": quick})
+                enrich.job().start(try_key=False)
+                continue
+            conn = db.connect()
+            row = conn.execute("SELECT path FROM files WHERE category='图片' ORDER BY mtime DESC LIMIT 1").fetchone()
+            conn.close()
+            if not row:
+                continue
+            key = imagecrypt.find_image_key(Path(row["path"]), monitor_seconds=20)
+            if key:
+                settings.save({"image_key": key.hex()})
+                enrich.job().start(try_key=False)
+        except Exception:
+            continue
+
+
 class _Server(ThreadingHTTPServer):
     allow_reuse_address = False
 
@@ -501,4 +547,5 @@ def serve(port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
     httpd = _Server((host, port), Handler)
     httpd.daemon_threads = True
     httpd.api = api  # type: ignore[attr-defined]
+    threading.Thread(target=_key_watcher, name="wxs-key-watch", daemon=True).start()
     return httpd

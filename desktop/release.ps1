@@ -1,12 +1,14 @@
-# 一键发版：自动升版本号 → 打包 → 发布 GitHub Releases → 校验国内镜像
+﻿# 一键发版：自动升版本号 → 打包（默认连后端一起） → 发布 GitHub Releases → 校验国内镜像
 #
 # 用法（项目根目录）：
 #   powershell -ExecutionPolicy Bypass -File desktop\release.ps1
 #   powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 1.0.3
 #   powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Bump minor
+#   powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -ShellOnly   # 只重打 Electron 壳
 #
 # 说明：
-#   - 版本号默认 patch +1，自动写入 package.json 与 version_info.txt；
+#   - 版本号默认 patch +1，自动写入 package.json、version_info.txt 与 app/__init__.py；
+#   - 默认会重打 Python 后端，避免安装包里混进旧后端（左下角版本号不对、聊天未知接口）；
 #   - 构建产物发布到 GitHub Releases，客户端按「镜像 → 镜像 → GitHub 直连」顺序更新；
 #   - 发布后自动 git commit + tag + push（仓库已配置远端时）。
 param(
@@ -16,6 +18,7 @@ param(
     [switch]$SkipPublish,
     [switch]$SkipGit,
     [switch]$FullBuild,
+    [switch]$ShellOnly,
     [string]$Repo = "fjz-hosts/wechat-file-search"
 )
 
@@ -26,6 +29,16 @@ Set-Location $root
 $pkgPath = "desktop/electron/package.json"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $FeedUrl = "https://gh-proxy.com/https://github.com/$Repo/releases/latest/download/"
+
+# 优先 pwsh（PowerShell 7），没有就用系统自带的 powershell，避免新机器没装 pwsh 直接失败
+$shell = $null
+$pwshCmd = Get-Command pwsh -ErrorAction SilentlyContinue
+if ($pwshCmd) { $shell = $pwshCmd.Source }
+if (-not $shell) {
+    $psCmd = Get-Command powershell -ErrorAction SilentlyContinue
+    if ($psCmd) { $shell = $psCmd.Source }
+}
+if (-not $shell) { $shell = "powershell.exe" }
 
 Write-Host "=============================================="
 Write-Host " WeSeek · 发版  $Repo"
@@ -79,8 +92,10 @@ $init = [regex]::Replace($init, '__version__ = "[^"]*"', "__version__ = `"$versi
 # ---- 2. 打包 ----
 if (-not $SkipBuild) {
     $args = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "desktop\build.ps1")
-    if (-not $FullBuild) { $args += "-OnlyElectron" }
-    & pwsh @args
+    # 默认连 Python 后端一起重打：只重打壳会出现「壳是新的、后端还是旧版」，
+    # 表现为左下角版本号不对、聊天记录提示未知接口。
+    if ($ShellOnly) { $args += "-OnlyElectron" }
+    & $shell @args
     if ($LASTEXITCODE -ne 0) { throw "打包失败，未发布。" }
 }
 
@@ -102,7 +117,7 @@ Write-Host ("安装包：{0}  {1} MB" -f $setup, [math]::Round((Get-Item $setup)
 
 # ---- 4. 发布 ----
 if (-not $SkipPublish) {
-    & pwsh -NoProfile -ExecutionPolicy Bypass -File "desktop\publish.ps1" -Repo $Repo
+    & $shell -NoProfile -ExecutionPolicy Bypass -File "desktop\publish.ps1" -Repo $Repo
     if ($LASTEXITCODE -ne 0) { throw "发布失败。" }
 
     Write-Host ""
@@ -129,7 +144,7 @@ if (-not $SkipGit) {
     & git rev-parse --is-inside-work-tree *> $null
     if ($LASTEXITCODE -eq 0) {
         $remote = & git remote
-        & git add "desktop/electron/package.json" "desktop/version_info.txt"
+        & git add -A
         & git commit -m "chore(release): v$version" | Out-Host
         if ($LASTEXITCODE -eq 0) {
             & git tag -f "v$version"
@@ -148,5 +163,14 @@ Write-Host "全部完成：v$version"
 Write-Host "  Release  : https://github.com/$Repo/releases/tag/v$version"
 Write-Host "  国内加速 : $($FeedUrl)latest.yml"
 Write-Host "  已装旧版的用户下次启动会自动检测并更新。"
+
+# ---- 6. 清理旧安装包，只保留当前版本 ----
+Get-ChildItem "release" -Filter "*Setup-*.exe" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike "*$version*" } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem "release" -Filter "*Setup-*.blockmap" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike "*$version*" } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+Write-Host "  已清理 release 目录中的旧版本安装包"
 
 

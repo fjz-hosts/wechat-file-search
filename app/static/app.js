@@ -21,7 +21,14 @@ const state = {
   progress: null,
   version: '1.0.0',
   scanning: false,
+  chatLoaded: false,
+  chatSessions: [],
+  chatCurrent: '',
+  chatAccount: '',
   engine: '',
+  cloud: null,
+  scanStartedAt: 0,
+  scanMode: '',
 }
 
 const $ = (sel, root = document) => root.querySelector(sel)
@@ -89,6 +96,21 @@ function fmtNum(n) {
   return (Number(n) || 0).toLocaleString('zh-CN')
 }
 
+function fmtChatTime(value) {
+  if (!value) return ''
+  let stamp = Number(value)
+  if (!Number.isFinite(stamp) || stamp <= 0) return String(value)
+  if (stamp < 1e12) stamp *= 1000
+  const date = new Date(stamp)
+  if (Number.isNaN(date.getTime())) return String(value)
+  const pad = (n) => String(n).padStart(2, '0')
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) return hm
+  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}-${date.getDate()} ${hm}`
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+}
+
 function accountLabel(account) {
   if (!account) return '未知账号'
   const short = account.replace(/_[0-9a-f]{4}$/i, '')
@@ -130,6 +152,264 @@ function toast(message, type = 'ok') {
   }, 3200)
 }
 
+/* ------------------------------------------------------------------ 账号与反馈 */
+const cloudBridge = () => (window.wxs && window.wxs.cloud) || null
+
+// 匿名统计：只上报枚举字段，绝不带文件名、搜索词或路径
+function track(event, data = {}) {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  bridge.track({ event, data }).catch(() => {})
+}
+
+function cloudSetMessage(text, type = '') {
+  const box = $('#cloudMessage')
+  if (!box) return
+  box.textContent = text || ''
+  box.className = `cloud-msg${type ? ` ${type}` : ''}`
+}
+
+async function loadCloud() {
+  const bridge = cloudBridge()
+  if (!bridge) {
+    state.cloud = { configured: false }
+    $('#cloudUnconfigured').hidden = false
+    $('#cloudLoggedOut').hidden = true
+    $('#cloudLoggedIn').hidden = true
+    $('#cloudBadge').textContent = '仅桌面端'
+    $('#telemetryBadge').textContent = '仅桌面端'
+    const telemetry = $('#telemetryEnabled')
+    if (telemetry) {
+      telemetry.checked = false
+      telemetry.disabled = true
+    }
+    return
+  }
+  try {
+    state.cloud = await bridge.status()
+  } catch {
+    state.cloud = { configured: false }
+  }
+  renderCloud()
+  if (state.cloud?.loggedIn) loadMyFeedback()
+}
+
+function renderCloud() {
+  const status = state.cloud || {}
+  const configured = !!status.configured
+  const loggedIn = !!(configured && status.loggedIn)
+  const badge = $('#cloudBadge')
+  if (!badge) return
+  $('#cloudUnconfigured').hidden = configured
+  $('#cloudLoggedOut').hidden = !configured || loggedIn
+  $('#cloudLoggedIn').hidden = !configured || !loggedIn
+  badge.textContent = !configured ? '未配置' : loggedIn ? '已登录' : '未登录'
+  if (loggedIn && status.user) {
+    $('#cloudUserName').textContent = status.user.username || status.user.email || '已登录'
+    const meta = [status.user.email, status.user.role === 'admin' ? '管理员' : '普通用户'].filter(Boolean)
+    $('#cloudUserMeta').textContent = meta.join(' · ')
+  }
+  const telemetry = $('#telemetryEnabled')
+  if (telemetry) {
+    telemetry.checked = configured && status.telemetryEnabled !== false
+    telemetry.disabled = !configured
+  }
+  $('#telemetryBadge').textContent = !configured ? '未配置' : status.telemetryEnabled !== false ? '已开启' : '已关闭'
+}
+
+function feedbackStatusTag(status) {
+  const map = { 0: ['', '待处理'], 1: ['', '处理中'], 2: ['replied', '已回复'], 3: ['', '已关闭'] }
+  const [cls, text] = map[status] || ['', '未知']
+  return `<span class="feedback-status ${cls}">${text}</span>`
+}
+
+async function loadMyFeedback() {
+  const bridge = cloudBridge()
+  if (!bridge || !state.cloud?.loggedIn) return
+  const box = $('#feedbackList')
+  if (!box) return
+  const result = await bridge.myFeedback()
+  if (!result || result.ok === false) {
+    box.innerHTML = `<div class="empty" style="padding:20px"><p>${esc(result?.message || '反馈加载失败')}</p></div>`
+    return
+  }
+  const items = result.items || []
+  if (!items.length) {
+    box.innerHTML = '<div class="empty" style="padding:20px"><p>还没有提交过反馈</p></div>'
+    return
+  }
+  const typeLabel = { bug: '故障 / BUG', feature: '功能建议', experience: '体验问题', other: '其他' }
+  box.innerHTML = items
+    .map((item) => {
+      const replies = (item.replies || [])
+        .map((reply) => `<div class="reply">${reply.author === 'admin' ? '管理员' : '我'}：${esc(reply.content)}</div>`)
+        .join('')
+      const created = item.created_at ? String(item.created_at).slice(0, 16).replace('T', ' ') : ''
+      return `<div class="feedback-item">
+        <header>
+          ${feedbackStatusTag(item.status)}
+          <span class="tag">${esc(typeLabel[item.type] || item.type || '其他')}</span>
+          ${item.rating ? `<span>★ ${item.rating}</span>` : ''}
+          <span>${esc(created)}</span>
+        </header>
+        <div class="content">${esc(item.content || '')}</div>
+        ${replies}
+      </div>`
+    })
+    .join('')
+  const unread = items.filter((item) => (item.replies || []).some((reply) => reply.author === 'admin' && !reply.seen))
+  if (unread.length) bridge.markSeen({ ids: unread.map((item) => item.id) }).catch(() => {})
+}
+
+async function cloudLogin() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const account = $('#cloudAccount').value.trim()
+  const password = $('#cloudPassword').value
+  if (!account || !password) {
+    cloudSetMessage('请输入账号和密码', 'error')
+    return
+  }
+  const btn = $('#cloudLoginBtn')
+  btn.disabled = true
+  btn.textContent = '登录中…'
+  const result = await bridge.login({ account, password })
+  btn.disabled = false
+  btn.textContent = '登录'
+  if (!result || result.ok === false) {
+    cloudSetMessage(result?.message || '登录失败', 'error')
+    return
+  }
+  state.cloud = result
+  $('#cloudPassword').value = ''
+  cloudSetMessage('登录成功', 'ok')
+  renderCloud()
+  loadMyFeedback()
+}
+
+async function cloudLogout() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const result = await bridge.logout()
+  if (result && result.ok !== false) state.cloud = result
+  cloudSetMessage('已退出登录')
+  renderCloud()
+}
+
+async function cloudSendCode(purpose) {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const config = {
+    register: ['#regEmail', '#regSendCode'],
+    reset: ['#resetEmail', '#resetSendCode'],
+  }[purpose]
+  if (!config) return
+  const email = $(config[0]).value.trim()
+  if (!email) {
+    cloudSetMessage('请先填写邮箱', 'error')
+    return
+  }
+  const btn = $(config[1])
+  btn.disabled = true
+  btn.textContent = '发送中…'
+  const result = await bridge.sendCode({ purpose, email })
+  btn.disabled = false
+  btn.textContent = '发送验证码'
+  cloudSetMessage(
+    result?.ok !== false ? '验证码已发送，请查收邮箱（含垃圾箱）' : result?.message || '发送失败',
+    result?.ok !== false ? 'ok' : 'error',
+  )
+}
+
+async function cloudRegister() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const payload = {
+    email: $('#regEmail').value.trim(),
+    code: $('#regCode').value.trim(),
+    username: $('#regUsername').value.trim(),
+    password: $('#regPassword').value,
+  }
+  if (!payload.email || !payload.code || !payload.username || !payload.password) {
+    cloudSetMessage('请把邮箱、验证码、用户名和密码填完整', 'error')
+    return
+  }
+  const btn = $('#regSubmit')
+  btn.disabled = true
+  btn.textContent = '注册中…'
+  const result = await bridge.register(payload)
+  btn.disabled = false
+  btn.textContent = '注册并登录'
+  if (!result || result.ok === false) {
+    cloudSetMessage(result?.message || '注册失败', 'error')
+    return
+  }
+  state.cloud = result
+  $('#cloudRegisterForm').hidden = true
+  $('#regCode').value = ''
+  $('#regPassword').value = ''
+  cloudSetMessage('注册成功，已自动登录', 'ok')
+  renderCloud()
+  loadMyFeedback()
+}
+
+async function cloudResetPassword() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const payload = {
+    email: $('#resetEmail').value.trim(),
+    code: $('#resetCode').value.trim(),
+    password: $('#resetPassword').value,
+  }
+  if (!payload.email || !payload.code || !payload.password) {
+    cloudSetMessage('请填写邮箱、验证码和新密码', 'error')
+    return
+  }
+  const btn = $('#resetSubmit')
+  btn.disabled = true
+  btn.textContent = '重置中…'
+  const result = await bridge.resetPassword(payload)
+  btn.disabled = false
+  btn.textContent = '重置密码'
+  if (!result || result.ok === false) {
+    cloudSetMessage(result?.message || '重置失败', 'error')
+    return
+  }
+  $('#cloudResetForm').hidden = true
+  $('#resetCode').value = ''
+  $('#resetPassword').value = ''
+  cloudSetMessage('密码已重置，请用新密码登录', 'ok')
+}
+
+async function submitFeedback() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const content = $('#feedbackContent').value.trim()
+  if (content.length < 5) {
+    toast('反馈内容至少 5 个字', 'error')
+    return
+  }
+  const btn = $('#feedbackSubmit')
+  btn.disabled = true
+  btn.textContent = '提交中…'
+  const result = await bridge.submitFeedback({
+    type: $('#feedbackType').value,
+    rating: Number($('#feedbackRating').value) || 0,
+    content,
+    contact: $('#feedbackContact').value.trim(),
+  })
+  btn.disabled = false
+  btn.textContent = '提交反馈'
+  if (!result || result.ok === false) {
+    toast(result?.message || '提交失败', 'error')
+    return
+  }
+  $('#feedbackContent').value = ''
+  $('#feedbackContact').value = ''
+  toast('反馈已提交，回复会显示在下方')
+  loadMyFeedback()
+}
+
 /* ------------------------------------------------------------------ 路由 */
 function setView(view, push = true) {
   state.view = view
@@ -138,8 +418,12 @@ function setView(view, push = true) {
   if (push && location.hash !== `#/${view}`) history.replaceState(null, '', `#/${view}`)
   if (view === 'overview') loadStats()
   if (view === 'dupes') loadDuplicates()
+  if (view === 'chat' && !state.chatLoaded) loadChat()
   if (view === 'settings') loadCleanup()
-  if (view === 'settings') renderSettings()
+  if (view === 'settings') {
+    renderSettings()
+    loadCloud()
+  }
   if (view === 'search') {
     $('#globalSearch').focus()
     if (!state.items.length) runSearch(true)
@@ -259,6 +543,7 @@ async function loadRecent() {
 
 /* ------------------------------------------------------------------ 检索 */
 let searchTimer = null
+let lastSearchTrack = 0
 
 function scheduleSearch() {
   clearTimeout(searchTimer)
@@ -266,6 +551,7 @@ function scheduleSearch() {
 }
 
 async function runSearch(resetPage = true) {
+  const startedAt = Date.now()
   if (resetPage) state.page = 1
   const params = new URLSearchParams({
     q: state.q,
@@ -280,6 +566,11 @@ async function runSearch(resetPage = true) {
   if (!data || data.ok === false) {
     toast(data.message || '检索失败', 'error')
     return
+  }
+  // 输入时会连续触发，5 秒内只上报一次，避免刷爆统计
+  if (state.q.trim() && Date.now() - lastSearchTrack > 5000) {
+    lastSearchTrack = Date.now()
+    track('search', { platform: state.category || '全部', result: 'ok', durationMs: Date.now() - startedAt })
   }
   state.items = data.items || []
   state.total = data.total || 0
@@ -403,8 +694,10 @@ function toggleSelect(id) {
 }
 
 async function openFile(id) {
+  const item = state.items.find((row) => row.id === id)
   const data = await api('/api/open', { method: 'POST', body: JSON.stringify({ id }) })
   if (!data.ok) toast(data.message || '打开失败', 'error')
+  else track('open_file', { platform: item ? item.category : '' })
 }
 
 async function revealFile(id) {
@@ -453,6 +746,11 @@ async function openDetail(id) {
       <div style="font-size:12.5px;margin-top:8px;color:#8a968f">${
         needKey ? '图片已加密，需要先提取微信图片密钥' : '这张图片暂时无法解密'
       }</div>
+      <div class="key-steps">
+        1. 打开微信，点开任意聊天里的两张图片，看到大图<br>
+        2. 微信不要关，回到这里点下面按钮<br>
+        3. 仍失败就手动粘贴 32 位密钥（设置 → 图片与视频）
+      </div>
       <button class="btn ghost sm" style="margin-top:10px" id="detailExtractKey">提取密钥并识别</button>
     </div>`
   } else {
@@ -499,7 +797,7 @@ async function openDetail(id) {
       keyBtn.textContent = '正在读取密钥…'
       const result = await api('/api/key/extract', { method: 'POST', body: '{}' })
       if (!result.ok) {
-        toast(result.message || '提取失败', 'error')
+        alert(`没有读到密钥。\n\n正确操作：\n1. 打开微信，点开任意聊天里的两张图片，看到大图；\n2. 微信不要关；\n3. 回到这里再点「提取密钥」。\n\n仍然失败的话：设置 → 图片与视频 → 手动填写 32 位十六进制密钥。`)
         keyBtn.disabled = false
         keyBtn.textContent = '重试提取'
         return
@@ -545,6 +843,7 @@ async function exportFiles(ids) {
   }
   const failed = data.failed && data.failed.length ? `，${data.failed.length} 个失败` : ''
   toast(`已导出 ${data.copied} 个文件${failed}`)
+  track('export', { result: 'ok' })
 }
 
 /* ------------------------------------------------------------------ 重复文件 */
@@ -621,6 +920,7 @@ async function cleanDupeGroups(groups) {
   }
   const skipped = data.skipped && data.skipped.length ? `，跳过 ${data.skipped.length} 个` : ''
   toast(`已清理 ${data.deleted} 个文件，释放 ${fmtSize(data.freed)}${skipped}`)
+  track('cleanup', { platform: '重复文件' })
   await loadDuplicates(true)
   loadStats()
 }
@@ -699,7 +999,7 @@ function renderMediaStatus(data) {
   const key = data.key || {}
   $('#keyStatus').textContent = key.has_key
     ? `已获取密钥（${key.masked}），新图片会自动解密`
-    : '尚未获取密钥。打开微信查看两张图片后，点右侧「提取密钥」'
+    : '程序已在后台自动尝试，你只要在微信里正常点开图片即可，不用点按钮；急用可点「立即重试」'
   const enrich = data.enrich || {}
   $('#enrichStatus').textContent = enrich.running
     ? enrich.message || `正在识别 ${enrich.done || 0}/${enrich.total || 0}`
@@ -759,6 +1059,12 @@ async function pollProgress(first = false) {
   updateStatus()
   if (wasRunning && !data.running) {
     if (data.stage === 'done') toast(data.message || '索引完成')
+    track('scan', {
+      platform: state.scanMode || '',
+      result: data.stage === 'error' ? 'fail' : 'ok',
+      durationMs: state.scanStartedAt ? Date.now() - state.scanStartedAt : undefined,
+    })
+    state.scanStartedAt = 0
     loadStats()
     loadRoots()
     if (state.view === 'search' && state.q) runSearch(false)
@@ -776,8 +1082,81 @@ async function startScan(full = false, silent = false) {
     if (!silent) toast(data.message || '无法开始扫描', 'error')
     return
   }
+  state.scanStartedAt = Date.now()
+  state.scanMode = full ? '重建' : '增量'
   if (!silent) toast(full ? '开始重建索引…' : '开始增量索引…')
   setTimeout(() => pollProgress(), 300)
+}
+
+/* ------------------------------------------------------------------ 聊天记录 */
+async function loadChat(force = false) {
+  if (force) state.chatLoaded = false
+  $('#chatSub').textContent = '正在连接聊天库…'
+  const data = await api(force ? '/api/chat/sessions?r=1' : '/api/chat/sessions')
+  if (!data) return
+  state.chatLoaded = true
+  state.chatSessions = data.sessions || []
+  state.chatAccount = data.account || ''
+  const account = data.account_name || data.account || ''
+  $('#chatSub').textContent = data.ok
+    ? `账号 ${account} · ${state.chatSessions.length} 个会话 · 只读，不上传`
+    : `未连接：${data.message || '请确认微信已登录并运行'}`
+  renderChatSessions()
+}
+
+function renderChatSessions() {
+  const box = $('#chatSessions')
+  const kw = ($('#chatFilter').value || '').trim().toLowerCase()
+  const list = state.chatSessions.filter((s) => {
+    if (!kw) return true
+    return [s.name, s.username, s.summary].some((value) => String(value || '').toLowerCase().includes(kw))
+  })
+  if (!list.length) {
+    box.innerHTML = '<div class="chat-empty">没有匹配的会话</div>'
+    return
+  }
+  box.innerHTML = list
+    .map((s) => {
+      const username = s.username || ''
+      const name = s.name || username || '未知会话'
+      const when = fmtChatTime(s.last_time)
+      return `<button class="chat-item${state.chatCurrent === username ? ' active' : ''}" data-session="${esc(username)}" data-name="${esc(name)}">
+        <div class="chat-item-top"><span class="chat-name" title="${esc(username ? `${name}（${username}）` : name)}">${esc(name)}</span><span class="chat-time">${esc(when)}</span></div>
+        <div class="chat-item-sub">${esc(s.summary || '')}</div>
+      </button>`
+    })
+    .join('')
+  box.querySelectorAll('.chat-item').forEach((node) => {
+    node.addEventListener('click', () => openChat(node.dataset.session, node.dataset.name))
+  })
+}
+
+async function openChat(session, name = '') {
+  state.chatCurrent = session
+  renderChatSessions()
+  const label = name || session
+  $('#chatHead').innerHTML = `<span>${esc(label)}</span>${session && session !== label ? `<span class="chat-head-sub">${esc(session)}</span>` : ''}`
+  $('#chatMsgs').innerHTML = '<div class="chat-empty">正在读取消息…</div>'
+  const data = await api(`/api/chat/messages?session=${encodeURIComponent(session)}`)
+  track('chat_view', { result: data && data.ok !== false ? 'ok' : 'fail' })
+  const rows = (data && data.messages) || []
+  if (!rows.length) {
+    $('#chatMsgs').innerHTML = `<div class="chat-empty">${
+      session === 'brandsessionholder' ? '公众号聚合入口，暂不在这里展示消息' : '这个会话暂时读不到消息'
+    }</div>`
+    return
+  }
+  $('#chatMsgs').innerHTML = rows
+    .map((m) => {
+      const text = m.preview ?? m.content ?? m.text ?? m.message ?? ''
+      const self = Boolean(state.chatAccount) && m.sender_username === state.chatAccount
+      const sender = self ? '我' : m.sender_name || m.sender || m.talker || ''
+      const time = fmtChatTime(m.create_time ?? m.time ?? '')
+      const kind = m.type && m.type !== '文本' ? `<span class="chat-type">${esc(m.type)}</span>` : ''
+      return `<div class="chat-row${self ? ' self' : ''}"><div class="chat-meta">${esc(String(sender))}${time ? ' · ' + esc(time) : ''}${kind}</div><div class="chat-text">${esc(String(text))}</div></div>`
+    })
+    .join('')
+  $('#chatMsgs').scrollTop = $('#chatMsgs').scrollHeight
 }
 
 /* ------------------------------------------------------------------ 初始化 */
@@ -809,8 +1188,10 @@ function bindEvents() {
       runSearch(true)
     }
   })
-  $('#clearSearch').addEventListener('click', () => {
-    input.value = ''
+  $('#chatReload').addEventListener('click', () => loadChat(true))
+  $('#chatFilter').addEventListener('input', renderChatSessions)
+
+  $('#clearSearch').addEventListener('click', () => {    input.value = ''
     state.q = ''
     $('#clearSearch').hidden = true
     runSearch(true)
@@ -895,6 +1276,7 @@ function bindEvents() {
     if (!confirm('把索引里的零字节文件移到回收站？')) return
     const data = await api('/api/cleanup/zero', { method: 'POST', body: '{}' })
     toast(data.ok ? `已清理 ${data.deleted} 个空文件` : data.message || '清理失败', data.ok ? 'info' : 'error')
+    if (data.ok) track('cleanup', { platform: '零字节' })
     loadCleanup()
     loadStats()
   })
@@ -902,12 +1284,14 @@ function bindEvents() {
     if (!confirm('把一年以上没动过、且大于 300MB 的文件移到回收站？建议先确认这些文件确实不需要。')) return
     const data = await api('/api/cleanup/old', { method: 'POST', body: '{}' })
     toast(data.ok ? `已清理 ${data.deleted} 个文件，释放 ${fmtSize(data.freed)}` : data.message || '清理失败', data.ok ? 'info' : 'error')
+    if (data.ok) track('cleanup', { platform: '旧文件' })
     loadCleanup()
     loadStats()
   })
   $('#cleanCacheBtn').addEventListener('click', async () => {
     const data = await api('/api/cleanup/cache', { method: 'POST', body: '{}' })
     toast(data.ok ? `缓存已清理，释放 ${fmtSize(data.freed)}` : data.message || '清理失败', data.ok ? 'info' : 'error')
+    if (data.ok) track('cleanup', { platform: '缓存' })
     loadCleanup()
   })
   $('#addRootBtn').addEventListener('click', async () => {
@@ -940,7 +1324,7 @@ function bindEvents() {
     btn.disabled = false
     btn.textContent = '提取密钥'
     if (!data.ok) {
-      toast(data.message || '没有找到密钥', 'error')
+      alert('没有读到密钥。\n\n正确操作：\n1. 打开微信，点开任意聊天里的两张图片，看到大图；\n2. 微信不要关；\n3. 回到这里再点「提取密钥」。\n\n仍然失败就在下方手动填写 32 位十六进制密钥。')
       return
     }
     toast(`已获取密钥 ${data.masked}，开始识别图片`)
@@ -977,6 +1361,49 @@ function bindEvents() {
   $('#checkUpdateBtn').addEventListener('click', checkUpdate)
   $('#checkUpdateBtn2').addEventListener('click', checkUpdate)
 
+  /* ---------------- 账号与反馈 ---------------- */
+  $('#cloudLoginBtn').addEventListener('click', cloudLogin)
+  $('#cloudPassword').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') cloudLogin()
+  })
+  $('#cloudLogoutBtn').addEventListener('click', cloudLogout)
+  $('#cloudShowRegister').addEventListener('click', () => {
+    const form = $('#cloudRegisterForm')
+    form.hidden = !form.hidden
+    $('#cloudResetForm').hidden = true
+  })
+  $('#cloudShowReset').addEventListener('click', () => {
+    const form = $('#cloudResetForm')
+    form.hidden = !form.hidden
+    $('#cloudRegisterForm').hidden = true
+  })
+  $('#regSendCode').addEventListener('click', () => cloudSendCode('register'))
+  $('#regSubmit').addEventListener('click', cloudRegister)
+  $('#resetSendCode').addEventListener('click', () => cloudSendCode('reset'))
+  $('#resetSubmit').addEventListener('click', cloudResetPassword)
+  $('#feedbackSubmit').addEventListener('click', submitFeedback)
+  $('#feedbackRefresh').addEventListener('click', loadMyFeedback)
+  $('#openAdminBtn').addEventListener('click', async () => {
+    const bridge = cloudBridge()
+    if (!bridge) return
+    const result = await bridge.openAdmin()
+    if (!result || result.ok === false) toast(result?.message || '暂时无法打开数据面板', 'error')
+  })
+  $('#telemetryEnabled').addEventListener('change', async (event) => {
+    const bridge = cloudBridge()
+    if (!bridge) return
+    const enabled = event.target.checked
+    const result = await bridge.setTelemetry({ enabled })
+    if (!result || result.ok === false) {
+      event.target.checked = !enabled
+      toast(result?.message || '保存失败', 'error')
+      return
+    }
+    state.cloud = { ...(state.cloud || {}), telemetryEnabled: enabled }
+    renderCloud()
+    toast(enabled ? '已开启匿名使用统计' : '已关闭匿名使用统计')
+  })
+
   $('#closeDetail').addEventListener('click', closeDetail)
   $('#overlay').addEventListener('click', closeDetail)
 }
@@ -991,6 +1418,7 @@ async function boot() {
   await loadSettings()
   await loadRoots()
   await loadStats()
+  await loadCloud()
   const params = new URLSearchParams(location.search)
   const initialQuery = params.get('q') || ''
   if (initialQuery) {

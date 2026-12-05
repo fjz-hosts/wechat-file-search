@@ -119,6 +119,38 @@ def process_image(file_id: int, path: Path, aes_key: bytes | None, do_ocr: bool)
     return "ok", text, width, height
 
 
+def process_image_bytes(file_id: int, image: bytes, do_ocr: bool) -> tuple[str, str, int, int]:
+    """解密后的图片字节直接落盘；媒体组件会返回 JPEG/PNG 等标准格式。"""
+    width, height = _save_jpeg(image, full_path(file_id))
+    _save_jpeg(image, thumb_path(file_id), max_width=560)
+    text = ocr_image(full_path(file_id)) if do_ocr else ""
+    return "ok", text, width, height
+
+
+def _media_downloader():
+    """聊天组件可用时，用它的图片密钥派生与解密（4.x 实测最稳）。"""
+    try:
+        from . import chat_source
+
+        if not chat_source.connect().get("ok"):
+            return None
+        database = chat_source.database()
+        if database is None:
+            return None
+        from wechatauto.media import MediaDownloader
+
+        saved = str(settings.load().get("image_key") or "")
+        manual = None
+        if len(saved) == 32:
+            try:
+                manual = bytes.fromhex(saved).decode("ascii")
+            except Exception:
+                manual = None
+        return MediaDownloader(database, image_key=manual or None)
+    except Exception:
+        return None
+
+
 def _find_ffmpeg() -> str:
     """只找用户机器上可能存在的 ffmpeg，找不到也能用系统缩略图兜底。"""
     found = shutil.which("ffmpeg")
@@ -234,7 +266,25 @@ class EnrichJob:
             ).fetchall()
             conn.close()
 
-            if images and aes_key is None and try_key:
+            downloader = _media_downloader() if images else None
+            media_key = None
+            if images and downloader is not None:
+                self._patch(stage="key", message="正在获取图片密钥…", total=len(images))
+                try:
+                    media_key = downloader.detect_image_key()
+                except Exception:
+                    media_key = None
+                if media_key:
+                    aes_text, _xor_key = media_key
+                    settings.save({"image_key": aes_text.encode("ascii").hex()})
+                    self._patch(message="已获取图片密钥，开始解密…")
+                else:
+                    self._patch(
+                        need_key=True,
+                        message="需要图片密钥：请打开微信并查看任意图片，再点「提取密钥」",
+                    )
+                    self._mark_need_key([r["id"] for r in images])
+            elif images and aes_key is None and try_key:
                 self._patch(stage="key", message="正在从微信进程读取图片密钥…", total=len(images))
                 try:
                     aes_key = imagecrypt.find_image_key(Path(images[0]["path"]))
@@ -257,14 +307,30 @@ class EnrichJob:
             self._patch(stage="media", total=total, done=0, message=f"共 {total} 个图片/视频待处理")
             do_ocr = bool(conf.get("ocr_enabled", True))
             done = 0
+            has_media_key = media_key is not None and downloader is not None
             for row in images:
                 if self._cancel.is_set():
                     break
-                if aes_key is None:
+                if not has_media_key and aes_key is None:
                     break
                 file_id, path = row["id"], Path(row["path"])
                 try:
-                    state, text, width, height = process_image(file_id, path, aes_key, do_ocr)
+                    if has_media_key:
+                        image = downloader.decrypt_image(str(path), media_key[0], media_key[1])
+                        if image[:4] == b"wxgf":
+                            # 微信动画表情容器：组件自带 ffmpeg 时转成 jpg，转不了就跳过
+                            try:
+                                image = downloader._wxgf_to_jpg(image) or b""
+                            except Exception:
+                                image = b""
+                            if not image:
+                                db.set_media(file_id, "unsupported", "", 0, 0)
+                                done += 1
+                                self._patch(done=done, message=f"正在识别图片 {done}/{total}")
+                                continue
+                        state, text, width, height = process_image_bytes(file_id, image, do_ocr)
+                    else:
+                        state, text, width, height = process_image(file_id, path, aes_key, do_ocr)
                     db.set_media(file_id, state, text, width, height)
                     if text:
                         self._patch(ocr_ok=int(self.snapshot().get("ocr_ok", 0)) + 1)

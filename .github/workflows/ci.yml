@@ -37,3 +37,13 @@ jobs:
           node --check desktop/electron/src/main.js
           node --check desktop/electron/src/updater.js
           node --check desktop/electron/src/backend.js
+          node --check desktop/electron/src/cloud.js
+          node --check desktop/electron/src/telemetry.js
+          node --check desktop/electron/src/api-config.js
+
+      - name: Check data server syntax
+        run: |
+          node --check server/src/index.js
+          node --check server/src/config.js
+          node --check server/src/db.js
+          node --check server/src/routes/admin.js

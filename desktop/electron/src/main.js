@@ -12,6 +12,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const { Backend } = require('./backend')
+const { CloudService } = require('./cloud')
+const { apiBase } = require('./api-config')
 const { UpdateManager } = require('./updater')
 
 const APP_ID = 'com.fjz.weseek'
@@ -66,6 +68,7 @@ let mainWindow = null
 let splashWindow = null
 let backend = null
 let updater = null
+let cloud = null
 let quitting = false
 let backendReady = false
 
@@ -176,6 +179,7 @@ async function boot() {
   createSplash()
   backend = new Backend({
     isPackaged: app.isPackaged,
+    appName: APP_NAME,
     rootDir: ROOT_DIR,
     version: app.getVersion(),
     homeDir: BUSINESS_HOME,
@@ -219,6 +223,14 @@ async function boot() {
     return
   }
 
+  cloud = new CloudService({
+    apiBase,
+    dataDir: userDataDir,
+    version: app.getVersion(),
+    log: (line) => log(line),
+  })
+  cloud.init().catch((error) => log(`[账号] 初始化失败：${error.message}`))
+
   createWindow()
   await mainWindow.loadURL(backend.url)
   log(`界面已加载 ${backend.url}`)
@@ -239,6 +251,17 @@ async function boot() {
 }
 
 function registerIpc() {
+  const handleCloud = (channel, fn) => {
+    ipcMain.handle(channel, async (_event, payload) => {
+      try {
+        if (!cloud) throw new Error('数据后台未就绪')
+        return { ok: true, ...(await fn(payload)) }
+      } catch (error) {
+        return { ok: false, message: error?.message || String(error) }
+      }
+    })
+  }
+
   ipcMain.handle('dialog:chooseFolder', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择文件夹',
@@ -270,6 +293,31 @@ function registerIpc() {
     }
     return { ...state, message: map[state.status] || state.message || '已检查' }
   })
+
+  ipcMain.handle('cloud:status', () =>
+    cloud
+      ? cloud.status()
+      : { configured: false, loggedIn: false, user: null, telemetryEnabled: false, apiBase: '' },
+  )
+  handleCloud('cloud:login', (payload) => cloud.login(payload?.account || '', payload?.password || ''))
+  handleCloud('cloud:logout', () => cloud.logout())
+  handleCloud('cloud:me', () => cloud.me())
+  handleCloud('cloud:sendCode', (payload) => cloud.sendCode(payload?.purpose, payload?.email || ''))
+  handleCloud('cloud:register', (payload) => cloud.register(payload || {}))
+  handleCloud('cloud:resetPassword', (payload) => cloud.resetPassword(payload || {}))
+  handleCloud('cloud:feedbackSubmit', (payload) => cloud.submitFeedback(payload || {}))
+  handleCloud('cloud:feedbackList', async () => ({ items: await cloud.myFeedback() }))
+  handleCloud('cloud:feedbackSeen', (payload) => cloud.markSeen(payload?.ids || []))
+  handleCloud('cloud:telemetrySet', (payload) => cloud.setTelemetry(Boolean(payload?.enabled)))
+  handleCloud('cloud:track', (payload) => {
+    if (payload?.event) cloud.track(payload.event, payload.data || {})
+    return {}
+  })
+  ipcMain.handle('cloud:openAdmin', async () => {
+    if (!cloud?.configured) return { ok: false, message: '数据后台尚未配置' }
+    await shell.openExternal(`${cloud.apiBase}/admin/`)
+    return { ok: true }
+  })
 }
 
 const gotLock = app.requestSingleInstanceLock()
@@ -296,6 +344,7 @@ if (!gotLock) {
   app.on('before-quit', () => {
     quitting = true
     if (updater) updater.dispose()
+    if (cloud) cloud.dispose()
     if (backend) backend.stop()
   })
 }

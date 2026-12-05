@@ -86,6 +86,13 @@ class Backend {
     return this.port ? `http://127.0.0.1:${this.port}` : null
   }
 
+  _compatible(info) {
+    const name = this.options.appName || 'WeSeek'
+    if (info.name && info.name !== name) return false
+    if (this.options.version && info.version && info.version !== this.options.version) return false
+    return true
+  }
+
   command() {
     if (this.options.isPackaged) {
       const exe = path.join(process.resourcesPath, 'backend', 'WeSeek.exe')
@@ -119,16 +126,22 @@ class Backend {
   }
 
   async start() {
-    // 已有本机服务在跑（比如上次没退干净）：直接接管，避免重复占端口
+    // 已有本机服务在跑（比如上次没退干净）：确认是同一版本才接管。
+    // 否则可能是旧版程序/开发服务残留，必须自己拉起后端，避免界面连到旧接口
+    //（典型症状：左下角版本号不对、聊天记录显示「未知接口」）。
     for (let i = 0; i < 6; i += 1) {
       const port = PORT_START + i
       const info = await health(port)
-      if (info) {
+      if (!info) continue
+      if (this._compatible(info)) {
         this.port = port
         this.attached = true
-        this.options.onLog(`发现已在运行的本机服务 ${this.url}，直接连接`)
+        this.options.onLog(`发现已在运行的本机服务 ${this.url}（v${info.version || '?'}），直接连接`)
         return { port, attached: true }
       }
+      this.options.onLog(
+        `跳过不兼容的本机服务 ${this.url}：${info.name || '?'} v${info.version || '?'}，期望 v${this.options.version}`,
+      )
     }
 
     const port = await pickPort()
