@@ -24,6 +24,12 @@ for _stream in (sys.stdout, sys.stderr):
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# OCR 子进程模式：由 app.enrich 启动，处理完直接退出，不启动 HTTP 服务
+if "--ocr-worker" in sys.argv:
+    from app.ocr_worker import main as ocr_main
+
+    raise SystemExit(ocr_main(sys.argv[1:]))
+
 from app.main import main  # noqa: E402
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -87,13 +89,43 @@ async def _ocr_async(image_path: str) -> str:
     return text.strip()
 
 
-def ocr_image(image_path: Path) -> str:
+def ocr_image(image_path: Path, timeout: float = 10.0) -> str:
+    """在独立子进程里做 OCR：个别图片会让 Windows OCR 卡死，超时就杀掉跳过。"""
     if _ocr_engine() is None:
         return ""
+    fd, out_name = tempfile.mkstemp(prefix="weseek-ocr-", suffix=".txt")
+    os.close(fd)
     try:
-        return asyncio.run(_ocr_async(str(image_path)))
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, "--ocr-worker", str(image_path), out_name]
+        else:
+            command = [sys.executable, "-m", "app.ocr_worker", str(image_path), out_name]
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=3)
+            except Exception:
+                pass
+            _log(f"OCR 超时，跳过：{image_path}")
+            return ""
+        if process.returncode != 0:
+            return ""
+        return Path(out_name).read_text(encoding="utf-8", errors="ignore").strip()
     except Exception:
         return ""
+    finally:
+        try:
+            os.remove(out_name)
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ 图片处理
@@ -256,14 +288,27 @@ class EnrichJob:
             aes_key = bytes.fromhex(key_hex) if len(key_hex) == 32 else None
 
             conn = db.connect()
-            images = conn.execute(
-                """SELECT f.id, f.path FROM files f LEFT JOIN media m ON m.file_id=f.id
-                   WHERE f.category='图片' AND (m.file_id IS NULL OR m.state IN ('pending','need_key','fail'))"""
+            image_rows = conn.execute(
+                """SELECT f.id, f.path, COALESCE(m.state, '') AS state
+                   FROM files f LEFT JOIN media m ON m.file_id=f.id
+                   WHERE f.category='图片'"""
             ).fetchall()
-            videos = conn.execute(
-                """SELECT f.id, f.path FROM files f LEFT JOIN media m ON m.file_id=f.id
-                   WHERE f.category='视频' AND (m.file_id IS NULL OR m.state IN ('pending','fail'))"""
+            # 旧版可能留下「state=ok 但缩略图已被清理」的记录，不能只看 state
+            images = [
+                row
+                for row in image_rows
+                if row["state"] not in ("ok", "unsupported") or not thumb_path(row["id"]).exists()
+            ]
+            video_rows = conn.execute(
+                """SELECT f.id, f.path, COALESCE(m.state, '') AS state
+                   FROM files f LEFT JOIN media m ON m.file_id=f.id
+                   WHERE f.category='视频'"""
             ).fetchall()
+            videos = [
+                row
+                for row in video_rows
+                if row["state"] not in ("ok",) or not cover_path(row["id"]).exists()
+            ]
             conn.close()
 
             downloader = _media_downloader() if images else None
