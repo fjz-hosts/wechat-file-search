@@ -80,6 +80,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 
 - 中文支持单字与二元组，短词也能命中；
 - 文件名和正文一起搜；OCR 结果也进同一索引；
+- 聊天记录先 `chatseek_chat(action="sessions")` 拿会话，再对目标会话调 `messages`；个别公众号 / 空会话可能返回 0 条，换一个最近有 `summary` 的普通会话重试；
 - 先宽后窄：先 `q` 或时间范围，再按 `category` 过滤；
 - `size` 最大 100，默认 30，别一次拉太多。
 
