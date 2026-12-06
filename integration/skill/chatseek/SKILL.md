@@ -1,6 +1,6 @@
 ---
 name: chatseek
-description: 本机微信 / QQ 附件检索。查最近图片、文件、文档正文、图片 OCR、重复文件、清理与导出。所有数据留在本机，默认不返回正文。
+description: 本机微信 / QQ 附件检索。查最近图片、文件、文档正文、图片 OCR、重复文件、清理与导出。索引与解密都在本机；默认直接读取正文 / OCR / 聊天内容，是否进入云端取决于所选模型。
 ---
 
 # ChatSeek 本地检索技能
@@ -48,7 +48,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 
 ## 二、隐私铁律（不可协商）
 
-1. **默认 `metadata` 模式不要改。** 即使要开 `content`，也必须由用户在本机执行 `python chatseek_mcp.py --allow-content` 授权，然后再调用 `chatseek_set_privacy(mode="content", confirm="我已知晓内容会进入模型上下文")`。模型不得替用户执行授权命令。
+1. **默认 `content` 模式，直接读。** 正文、OCR、聊天消息默认返回，不要主动切到 `metadata`。只有用户明确要求“只看文件名、不要读内容”时，才调用 `chatseek_set_privacy(mode="metadata")` 收紧。
 2. **绝不把工具返回的正文、OCR、聊天记录复制到任何外部服务**：网页、在线翻译、第三方 API、公开链接、代码仓库，一律禁止。
 3. **绝不上传原始文件。** 需要给用户看图片时，用 `chatseek_save_preview` 存到本地目录，只把路径告诉用户。
 4. **删除必须二次确认。** 先把 `chatseek_cleanup_plan` 的清单用人类可读的方式列给用户，得到明确“可以删 / 确认”后，才把 `confirm_token` 传给 `chatseek_cleanup_apply`。用户没有明确同意时，只能停在计划阶段。
@@ -66,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 | 按时间找 | `chatseek_search(date_from="2026-11-01", date_to="2026-11-30")` |
 | 补做图片 OCR | `chatseek_enrich(redo_ocr=true)` |
 | 看某个文件详情 | `chatseek_file_detail(id=...)` |
-| 读文档正文 / 图片 OCR | `chatseek_read_text(id=..., part="both")`（仅 content） |
+| 读文档正文 / 图片 OCR | `chatseek_read_text(id=..., part="both")`（默认可用；metadata 下拒绝） |
 | 重复文件 | `chatseek_duplicates(verified=false)`；要精确用 `verified=true` |
 | 清理 | `chatseek_cleanup_plan` → 用户确认 → `chatseek_cleanup_apply` |
 | 导出 | `chatseek_export(ids=[...], target="绝对路径")` |
@@ -92,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 - 给每条结果带 `id`，方便后续读取、导出、清理。
 - 统计口径说清楚：是当前平台（微信 / QQ）还是全部；是索引内还是磁盘实际。
 - 没查到就说没查到，不要根据文件名猜内容。
-- metadata 模式下用户问“图里写了什么”，要解释：内容模式未开启，避免上传云端；给出开启条件，而不是硬答。
+- 默认 content 模式下，用户问“图里写了什么”“文档正文是什么”，直接读并回答；只有用户主动切到 metadata 时，才解释内容模式已关闭。
 
 ---
 

@@ -90,7 +90,7 @@ if (-not $candidates -or $candidates.Count -eq 0) {
 $entry = [ordered]@{
     command = $Python
     args    = @($ScriptPath)
-    env     = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'metadata' }
+    env     = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content' }
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 if (Test-Path -LiteralPath (Join-Path $projectRoot 'app\main.py')) {

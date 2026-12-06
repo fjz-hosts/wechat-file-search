@@ -22,17 +22,18 @@ chatseek_mcp.py  ── 只连 127.0.0.1 ──▶  ChatSeek 后端 (app/server.
 | --- | --- |
 | MCP 进程不联网 | 除 `chatseek_install` 下载安装包外，不发出任何网络请求；本地请求显式禁用系统代理 |
 | 解密只在本机 | 微信 `.dat`、QQ 库解密仍由 ChatSeek 后端完成，MCP 只拿结果 |
-| 默认不回内容 | `privacy=metadata`：只回文件名、时间、大小、路径、正文/OCR 长度，不回正文、不回 OCR、不回聊天内容 |
-| 内容模式要显式解锁 | `privacy=content` 才会回正文 / OCR / 聊天全文；必须由用户在本机执行 `--allow-content` 授权，并提交确认语，模型无法自行开启 |
+| 默认内容模式 | `privacy=content`：默认返回正文 / OCR / 聊天内容，AI 可直接回答“图里写了什么”“文档正文是什么” |
+| 元数据可切回 | `privacy=metadata`：只回文件名、时间、大小、路径、正文/OCR 长度，不回正文、OCR、聊天内容 |
+| 内容切换 | 默认 `allow_content_switch=true`；如要收紧，改成 `false`，模型就不能自己切回 content |
 | 删除可控 | 先出计划 → 拿 `confirm_token` → 再执行；删除走回收站，重复文件执行前会再次逐字节校验 |
 | 本地审计 | 每次工具调用写 `%LOCALAPPDATA%\ChatSeek\data\mcp-audit.log`，只记工具名与数量，不记内容 |
 
-**必须说清楚的一点**：MCP 本身不上传，但工具返回的内容会进入 AI 的上下文。如果模型在云端（豆包、Claude、GPT 等），`content` 模式等于把正文/OCR/聊天记录交给模型厂商。
+**必须说清楚的一点**：MCP 本身不上传，但工具返回的内容会进入 AI 的上下文。默认 `content` 模式下，如果模型在云端（豆包、Claude、GPT 等），正文 / OCR / 聊天记录会交给模型厂商。要严格本地闭环，模型也必须在本机。
 
 所以：
 
-- 云端模型 → 保持 `metadata`，只让 AI 做“找文件、列清单、算空间、给建议”；
-- 本机模型（Ollama / LM Studio）→ 可以开 `content`，问答和总结都在本机完成；
+- 默认 `content`：AI 可直接读正文 / OCR / 聊天记录，适合你明确接受内容进入模型上下文的场景；
+- 只让 AI 找文件、不读内容 → 切 `metadata`；
 - 需要给用户看图片 → 用 `chatseek_save_preview` 存到本地目录，只把路径给 AI，画面不进上下文。
 
 ---
@@ -69,7 +70,7 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
     "chatseek": {
       "command": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
       "args": ["F:\\Desktop\\微信附件与聊天记录本地检索工具\\integration\\chatseek_mcp.py"],
-      "env": { "CHATSEEK_MCP_PRIVACY": "metadata" }
+      "env": { "CHATSEEK_MCP_PRIVACY": "content" }
     }
   }
 }
@@ -90,6 +91,26 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 
 返回都是 JSON，AI 直接读 stdout 即可。
 
+### 方式 D：DeepSeek Harness（Cordis profile）
+
+DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而是写 profile 的 `cordis.patch.yml`。在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 追加：
+
+```yaml
+- id: mcp-manager
+  config:
+    servers:
+      chatseek:
+        transport: stdio
+        command: 'C:\Users\Administrator\AppData\Local\Programs\Python\Python313\python.exe'
+        args:
+          - 'F:\Desktop\微信附件与聊天记录本地检索工具\integration\chatseek_mcp.py'
+        env:
+          CHATSEEK_MCP_PRIVACY: content
+          CHATSEEK_PROJECT: 'F:\Desktop\微信附件与聊天记录本地检索工具'
+```
+
+`servers` 是整表替换：如果已经有别的 MCP server，必须一起写进同一个 `servers` 映射，不要再插第二个 `mcp-manager`。改完重启 DSH（或等它热加载）。
+
 ---
 
 ## 三、工具清单
@@ -100,10 +121,10 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 | `chatseek_install` | 未安装时从镜像下载并静默安装 | 否 |
 | `chatseek_scan` | 扫描 / 取消 / 进度 | 否 |
 | `chatseek_enrich` | 生成缩略图与封面、本地 OCR | 否 |
-| `chatseek_search` | 文件名 + 正文 + OCR 全文检索 | metadata 下只回元数据 |
-| `chatseek_recent_media` | 最近 N 天图片 / 视频 / 文档 | 同上 |
-| `chatseek_file_detail` | 单文件完整元数据 | 同上 |
-| `chatseek_read_text` | 读正文 / OCR 全文 | 仅 content 模式 |
+| `chatseek_search` | 文件名 + 正文 + OCR 全文检索 | 默认回正文 / OCR 命中；metadata 只回元数据 |
+| `chatseek_recent_media` | 最近 N 天图片 / 视频 / 文档 | 元数据为主 |
+| `chatseek_file_detail` | 单文件完整信息 | 默认回正文 / OCR |
+| `chatseek_read_text` | 读正文 / OCR 全文 | 默认可用；metadata 下拒绝 |
 | `chatseek_duplicates` | 重复文件分组（快速 / SHA-256 精确） | 元数据 |
 | `chatseek_cleanup_plan` | 生成清理计划，返回确认令牌 | 元数据 |
 | `chatseek_cleanup_apply` | 凭令牌执行清理 | 否 |
@@ -112,7 +133,7 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 | `chatseek_stats` | 分类 / 账号 / 年月 / 进度统计 | 否 |
 | `chatseek_roots` | 已探测的数据目录 | 否 |
 | `chatseek_platform` | 切换微信 / QQ | 否 |
-| `chatseek_chat` | 只读聊天记录 status / sessions / messages | metadata 只回数量 |
+| `chatseek_chat` | 只读聊天记录 status / sessions / messages | 默认回会话与消息正文；metadata 只回数量 |
 | `chatseek_extract_key` | 提取微信 / QQ 密钥 | 默认禁用 |
 | `chatseek_set_privacy` | 切换 metadata / content | 否 |
 
@@ -120,7 +141,7 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 
 - “我最近发了哪些图片？” → `chatseek_recent_media(days=7, category="图片")`
 - “上个月有没有收到过报价单？” → `chatseek_search(q="报价单", date_from=..., date_to=...)`
-- “这张图里写了什么？” → 先 `chatseek_search` 定位，再 `chatseek_read_text(part="ocr")`（需 content）
+- “这张图里写了什么？” → 先 `chatseek_search` 定位，再 `chatseek_read_text(part="ocr")`（默认 content 可直接读）
 - “帮我清一下重复文件，能省多少？” → `chatseek_cleanup_plan(kind="duplicates")`，用户确认后 `chatseek_cleanup_apply`
 - “把这几份文档导出到桌面” → `chatseek_export(ids=[...], target="C:\\Users\\...\\Desktop\\导出")`
 
@@ -143,8 +164,8 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 
 ```json
 {
-  "privacy": "metadata",
-  "allow_content_switch": false,
+  "privacy": "content",
+  "allow_content_switch": true,
   "allow_cleanup": true,
   "allow_export": true,
   "allow_install": true,
@@ -157,8 +178,8 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 
 | 键 | 说明 |
 | --- | --- |
-| `privacy` | `metadata` / `content` |
-| `allow_content_switch` | 是否允许切到 content；默认 false，**只能由用户在本机执行 `--allow-content` 打开**，模型无法自行解锁 |
+| `privacy` | `content`（默认）/ `metadata` |
+| `allow_content_switch` | 默认 true；设为 false 后，只能由用户在本机执行 `--allow-content` 打开，模型无法自行解锁 |
 | `allow_cleanup` | 是否允许清理（仍需确认令牌） |
 | `allow_export` | 是否允许导出 |
 | `allow_install` | 是否允许自动下载安装 |
@@ -190,7 +211,8 @@ py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category
 
 - 自检、后端拉起、`/api/health`、`/api/stats` 正常；
 - 图片 / 文档检索、最近文件、重复分组（50 组 / 32.7 MB）、清理计划与令牌校验正常；
-- metadata 模式下 `snippet`、`body`、`ocr_text` 均被移除，`chatseek_read_text` 被拒绝并返回原因；
+- content 模式下 `snippet`、`body`、`ocr_text`、聊天消息均可读；metadata 模式下这些字段被移除，`chatseek_read_text` 被拒绝并返回原因；
+- content 实测：文档正文 2,929 字、OCR 索引 210、聊天 100 个会话、最近会话 500 条消息可读；
 - 补 OCR 实测：158 张待处理图片，100 张识别出文字，索引 `ocr_indexed` 从 0 增至 210；OCR 文本可被 FTS 检索命中；
 - 文档正文读取成功（2,929 字）；导出副本、微信图片解密落地均正常；
 - MCP `initialize` / `tools/list`（19 个工具）/ `tools/call` 握手正常；

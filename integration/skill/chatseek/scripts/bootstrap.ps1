@@ -108,7 +108,7 @@ if ($code -ne 0 -and $Install) {
 
 Write-Host ""
 Write-Host '== MCP 配置（粘贴到客户端的 mcpServers） =='
-$envMap = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'metadata' }
+$envMap = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content' }
 if ($ProjectRoot) { $envMap['CHATSEEK_PROJECT'] = $ProjectRoot }
 $config = [ordered]@{
     mcpServers = [ordered]@{

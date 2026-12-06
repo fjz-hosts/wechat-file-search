@@ -30,12 +30,13 @@ ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支�
 
 ## 外部集成（MCP / Skill）
 
-ChatSeek 可以把本地索引能力交给支持 MCP 的 AI 客户端（Claude Desktop、Trae、Cursor 等）：
+ChatSeek 可以把本地索引能力交给支持 MCP 的 AI 客户端（Claude Desktop、Trae / Trae CN、DeepSeek Harness、Cursor、Windsurf 等）：
 
 - MCP 服务：`integration/chatseek_mcp.py`（单文件、纯标准库、只连 `127.0.0.1`）
 - 技能说明：`integration/skill/chatseek/SKILL.md`（不支持 MCP 时用 CLI 兜底）
 - 一键注册：`integration/register.ps1`（自动探测客户端并合并 `mcpServers`，写前备份）
-- 默认 `metadata` 模式：只回文件名、时间、大小、路径，正文 / OCR / 聊天内容不回传
+- 默认 `content` 模式：正文 / OCR / 聊天内容可直接返回给模型；可切 `metadata` 收紧为只回文件名、时间、大小、路径
+- 注意：`content` 会把正文 / OCR / 聊天内容交给所选模型；云端模型等于内容离开本机
 - 删除走“计划 → 确认令牌 → 执行”，不会静默删除
 
 ```powershell

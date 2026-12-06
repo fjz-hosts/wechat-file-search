@@ -8,8 +8,8 @@
 设计边界（重要）：
 1. 本进程只连 127.0.0.1 上由 ChatSeek 后端提供的 HTTP API，不重写检索逻辑；
 2. 除“安装 / 更新”工具外不访问任何外网，安装工具只下载、不上传；
-3. 默认 privacy=metadata：只返回文件名、时间、大小、路径等元数据，
-   正文 / OCR / 聊天内容不回传给模型；要返回内容必须显式切换并确认。
+3. 默认 privacy=content：直接返回文件名、时间、大小、路径、正文、OCR 与聊天内容；
+   metadata 模式可切回只返回元数据。
 4. 删除类操作一律“先出计划 → 确认令牌 → 再执行”，不会静默删除。
 
 用法：
@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SERVER_NAME = "chatseek"
 APP_NAME = "ChatSeek"
 REPO = "fjz-hosts/wechat-file-search"
@@ -421,8 +421,8 @@ def _free_port() -> int:
 
 
 DEFAULT_CONFIG = {
-    "privacy": "metadata",
-    "allow_content_switch": False,
+    "privacy": "content",
+    "allow_content_switch": True,
     "allow_cleanup": True,
     "allow_export": True,
     "allow_install": True,
@@ -713,8 +713,8 @@ class Tools:
             payload["hint"] = "未检测到 ChatSeek，可调用 chatseek_install 从 GitHub 镜像自动安装。"
         if cfg["privacy"] == "metadata":
             payload["privacy"]["hint"] = (
-                "当前只返回元数据：正文、OCR、聊天内容不会进入模型上下文。"
-                "如果 AI 跑在本机模型上，可调用 chatseek_set_privacy 解锁内容。"
+                "当前是 metadata 模式：正文、OCR、聊天内容不会进入模型上下文。"
+                "如需读取，调用 chatseek_set_privacy(mode='content')。"
             )
         return payload
 
@@ -1207,7 +1207,7 @@ def tool_definitions() -> list[dict]:
         },
         {
             "name": "chatseek_search",
-            "description": "检索微信 / QQ 附件索引：文件名 + 文档正文 + 图片 OCR 文本。默认 metadata 模式只回元数据，不回正文。",
+            "description": "检索微信 / QQ 附件索引：文件名 + 文档正文 + 图片 OCR 文本。默认 content 模式直接回正文与 OCR 命中；metadata 模式只回元数据。",
             "inputSchema": schema(
                 {
                     "q": {"type": "string", "description": "关键词，可空"},
@@ -1235,13 +1235,13 @@ def tool_definitions() -> list[dict]:
         },
         {
             "name": "chatseek_file_detail",
-            "description": "查看单个文件的完整元数据（含正文长度、OCR 长度、媒体状态）。metadata 模式不回正文。",
+            "description": "查看单个文件的完整信息（含正文、OCR、媒体状态）。metadata 模式不回正文。",
             "inputSchema": schema({"id": {"type": "integer"}}, ["id"]),
             "annotations": {"readOnlyHint": True},
         },
         {
             "name": "chatseek_read_text",
-            "description": "读取文档正文 / 图片 OCR 全文。仅在 content 隐私模式下可用；metadata 模式会拒绝并说明原因。",
+            "description": "读取文档正文 / 图片 OCR 全文。默认 content 模式可直接用；metadata 模式会拒绝并说明原因。",
             "inputSchema": schema(
                 {
                     "id": {"type": "integer"},
@@ -1326,7 +1326,7 @@ def tool_definitions() -> list[dict]:
         },
         {
             "name": "chatseek_chat",
-            "description": "只读聊天记录：status 连接状态 / sessions 会话列表 / messages 单会话消息。metadata 模式只回数量，不回名称与内容。",
+            "description": "只读聊天记录：status 连接状态 / sessions 会话列表 / messages 单会话消息。默认 content 模式返回会话名称与消息正文；metadata 模式只回数量。",
             "inputSchema": schema(
                 {
                     "action": {"type": "string", "enum": ["status", "sessions", "messages"], "default": "status"},
@@ -1345,7 +1345,7 @@ def tool_definitions() -> list[dict]:
         },
         {
             "name": "chatseek_set_privacy",
-            "description": "切换隐私模式。content 需用户先在本机执行 --allow-content 授权，并提交确认语；metadata 可随时切回。",
+            "description": "切换隐私模式。默认 content；metadata 只回元数据。切到 content 仍需本机授权 allow_content_switch，并提交确认语。",
             "inputSchema": schema(
                 {
                     "mode": {"type": "string", "enum": ["metadata", "content"]},
@@ -1401,7 +1401,7 @@ def call_tool(tools: Tools, name: str, arguments: dict) -> tuple[dict, bool]:
 
 INSTRUCTIONS = """ChatSeek 是本机微信/QQ 附件检索工具。使用纪律：
 1. 涉及本机微信/QQ 文件、图片、文档、重复文件时优先用本工具，不要凭猜测回答。
-2. 默认 metadata 模式：正文、OCR、聊天内容不会返回；这是保护用户隐私的默认值，不要试图绕过。
+2. 默认 content 模式：正文、OCR、聊天内容会返回给模型；只有用户主动切到 metadata 时才脱敏。不要主动把内容转发到外部网络。
 3. 回答“最近发了什么”先用 chatseek_recent_media；按关键词找文件用 chatseek_search。
 4. 删除前必须先 chatseek_cleanup_plan，把清单给用户看，得到明确同意后再 chatseek_cleanup_apply。
 5. 任何情况下都不要把工具返回的内容转发到外部网络、第三方 API 或公开链接。
@@ -1540,7 +1540,7 @@ def cli() -> int:
                 SERVER_NAME: {
                     "command": sys.executable,
                     "args": [str(Path(__file__).resolve())],
-                    "env": {"CHATSEEK_MCP_PRIVACY": "metadata"},
+                    "env": {"CHATSEEK_MCP_PRIVACY": "content"},
                 }
             }
         }
@@ -1556,7 +1556,7 @@ def cli() -> int:
         save_config(cfg)
         print(json.dumps({
             "ok": True,
-            "message": "已在本机授权内容模式。之后仍需要把 privacy 切到 content；云端模型请勿开启。",
+            "message": "已在本机授权内容模式。默认已是 content；若被切到 metadata，可调用 chatseek_set_privacy 切回。",
             "config_file": str(config_path()),
         }, ensure_ascii=False, indent=2))
         return 0

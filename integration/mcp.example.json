@@ -6,7 +6,7 @@
         "F:\\Desktop\\微信附件与聊天记录本地检索工具\\integration\\chatseek_mcp.py"
       ],
       "env": {
-        "CHATSEEK_MCP_PRIVACY": "metadata"
+        "CHATSEEK_MCP_PRIVACY": "content"
       }
     }
   }
