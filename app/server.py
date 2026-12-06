@@ -13,7 +13,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, scanner, settings
+from . import APP_NAME, __version__, chat, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, platforms, qq_keyextract, scanner, settings
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -59,25 +59,41 @@ class Api:
     def __init__(self) -> None:
         db.init()
         scanner.job()
+        conf = settings.load()
+        previous = str(conf.get("last_run_version") or "")
+        self.previous_version = previous
+        self.just_updated = bool(previous and previous != __version__)
+        if previous != __version__:
+            settings.save({"last_run_version": __version__})
 
     # ------------------------------------------------------------------ GET
     def health(self) -> dict:
         return {
             "ok": True,
-            "name": "WeSeek",
+            "name": APP_NAME,
             "version": __version__,
+            "platform": settings.current_platform(),
+            "platforms": platforms.all_platforms(),
+            "just_updated": self.just_updated,
+            "previous_version": self.previous_version,
             "home": str(paths.home_dir()),
             "time": time.time(),
         }
 
     def stats(self) -> dict:
-        data = db.stats()
+        platform = settings.current_platform()
+        data = db.stats(platform)
         data["version"] = __version__
+        data["name"] = APP_NAME
+        data["platform"] = platform
+        data["platforms"] = platforms.all_platforms()
         data["home"] = str(paths.home_dir())
-        data["timeline"] = db.timeline()
+        data["timeline"] = db.timeline(platform)
         data["progress"] = scanner.job().snapshot()
         data["enrich"] = enrich.job().snapshot()
         data["key"] = self.key_status()
+        data["just_updated"] = self.just_updated
+        data["previous_version"] = self.previous_version
         return data
 
     def selftest(self) -> dict:
@@ -122,13 +138,19 @@ class Api:
         return result
 
     def roots(self) -> dict:
-        roots = detect.discover()
-        indexed = {os.path.normcase(r["root"]): r for r in db.stats()["by_root"]}
+        platform = settings.current_platform()
+        roots = detect.discover(platform)
+        indexed = {os.path.normcase(r["root"]): r for r in db.stats(platform)["by_root"]}
         for root in roots:
             stat = indexed.get(os.path.normcase(root["path"])) or {}
             root["indexed"] = stat.get("count", 0)
             root["indexed_size"] = stat.get("size", 0)
-        return {"roots": roots, "manual_dirs": settings.manual_dirs()}
+        return {
+            "roots": roots,
+            "manual_dirs": settings.manual_dirs(platform),
+            "platform": platform,
+            "label": platforms.label(platform),
+        }
 
     def search(self, query: dict) -> dict:
         q = query.get("q", [""])[0]
@@ -138,8 +160,10 @@ class Api:
         sort = query.get("sort", ["relevance"])[0]
         page = _safe_int(query.get("page", ["1"])[0], 1)
         size = _safe_int(query.get("size", ["30"])[0], 30)
-        result = db.search(q, category, date_from, date_to, sort, page, size)
+        platform = settings.current_platform()
+        result = db.search(q, category, date_from, date_to, sort, page, size, platform)
         result["progress"] = scanner.job().snapshot()
+        result["platform"] = platform
         return result
 
     def file(self, query: dict) -> dict:
@@ -151,17 +175,17 @@ class Api:
         return item
 
     def duplicates(self) -> dict:
-        data = db.duplicates()
+        data = db.duplicates(platform=settings.current_platform())
         data["ok"] = True
         return data
 
     def dupes_exact(self) -> dict:
-        data = cleanup.exact_duplicates()
+        data = cleanup.exact_duplicates(platform=settings.current_platform())
         data["ok"] = True
         return data
 
     def cleanup_summary(self) -> dict:
-        data = cleanup.candidates()
+        data = cleanup.candidates(platform=settings.current_platform())
         data["ok"] = True
         return data
 
@@ -172,11 +196,11 @@ class Api:
         return cleanup.cleanup_duplicates(actions)
 
     def cleanup_zero(self) -> dict:
-        data = cleanup.candidates()
+        data = cleanup.candidates(platform=settings.current_platform())
         return cleanup.cleanup_ids([item["id"] for item in data["zero"]["items"]])
 
     def cleanup_old(self) -> dict:
-        data = cleanup.candidates()
+        data = cleanup.candidates(platform=settings.current_platform())
         return cleanup.cleanup_ids([item["id"] for item in data["old"]["items"]])
 
     def cleanup_cache(self) -> dict:
@@ -224,9 +248,18 @@ class Api:
     def key_status(self) -> dict:
         conf = settings.load()
         key = str(conf.get("image_key") or "")
-        return {"ok": True, "has_key": len(key) == 32, "masked": f"{key[:4]}…{key[-4:]}" if len(key) == 32 else "", "ocr": bool(conf.get("ocr_enabled"))}
+        not_needed = settings.current_platform() == "qq"
+        return {
+            "ok": True,
+            "has_key": len(key) == 32 or not_needed,
+            "not_needed": not_needed,
+            "masked": "QQ 图片无需密钥" if not_needed else (f"{key[:4]}…{key[-4:]}" if len(key) == 32 else ""),
+            "ocr": bool(conf.get("ocr_enabled")),
+        }
 
     def key_extract(self) -> dict:
+        if settings.current_platform() == "qq":
+            return {"ok": False, "message": "QQ 的图片是普通格式，不需要解密密钥；切回微信后再提取"}
         # 4.x：先让聊天组件用 cfgDword + wxid 确定性派生，秒级完成，不需要先看图
         quick = imagecrypt.detect_key_via_chat()
         if quick:
@@ -235,7 +268,9 @@ class Api:
             return {"ok": True, "masked": f"{quick[:4]}…{quick[-4:]}"}
         conn = db.connect()
         try:
-            row = conn.execute("SELECT path FROM files WHERE category='图片' ORDER BY mtime DESC LIMIT 1").fetchone()
+            row = conn.execute(
+                "SELECT path FROM files WHERE category='图片' AND platform='wechat' ORDER BY mtime DESC LIMIT 1"
+            ).fetchone()
         finally:
             conn.close()
         if not row:
@@ -253,7 +288,15 @@ class Api:
         enrich.job().start()
         return {"ok": True, "masked": f"{key.hex()[:4]}…{key.hex()[-4:]}"}
 
+    def extract_qq_key(self, body: dict | None = None) -> dict:
+        return qq_keyextract.extract_key(
+            close_qq=True,
+            restart_qq=True,
+        )
+
     def set_key(self, body: dict) -> dict:
+        if settings.current_platform() == "qq":
+            return {"ok": False, "message": "QQ 图片无需密钥，此设置仅对微信生效"}
         key = str(body.get("key") or "").strip().replace(" ", "")
         if len(key) != 32 or any(c not in "0123456789abcdefABCDEF" for c in key):
             return {"ok": False, "message": "密钥需为 32 位十六进制字符"}
@@ -267,7 +310,7 @@ class Api:
 
     # ----------------------------------------------------------------- POST
     def scan_start(self, body: dict) -> dict:
-        return scanner.job().start(full=bool(body.get("full")))
+        return scanner.job().start(full=bool(body.get("full")), platform=settings.current_platform())
 
     def scan_cancel(self) -> dict:
         return scanner.job().cancel()
@@ -276,18 +319,41 @@ class Api:
         raw = (body.get("path") or "").strip().strip('"')
         if not raw:
             return {"ok": False, "message": "请选择目录"}
-        root = detect.normalize_root(raw)
+        platform = settings.current_platform()
+        root = detect.normalize_root(raw, platform)
         if not root:
-            return {"ok": False, "message": "这个目录不是微信数据目录（应包含 xwechat_files 或 WeChat Files）"}
-        if not accounts_of(root):
-            return {"ok": False, "message": "目录里没有找到账号数据（msg / FileStorage）"}
-        settings.add_manual_dir(str(root))
-        return {"ok": True, "path": str(root), "roots": detect.discover()}
+            hint = platforms.PLATFORMS[platform]["root_hint"]
+            return {"ok": False, "message": f"这个目录不是{platforms.label(platform)}数据目录（{hint}）"}
+        if not accounts_of(root, platform):
+            return {"ok": False, "message": f"目录里没有找到{platforms.label(platform)}账号数据"}
+        settings.add_manual_dir(str(root), platform)
+        return {"ok": True, "path": str(root), "roots": detect.discover(platform)}
 
     def remove_root(self, body: dict) -> dict:
         raw = (body.get("path") or "").strip()
-        settings.remove_manual_dir(raw)
-        return {"ok": True, "roots": detect.discover()}
+        platform = settings.current_platform()
+        settings.remove_manual_dir(raw, platform)
+        return {"ok": True, "roots": detect.discover(platform)}
+
+    def set_platform(self, body: dict) -> dict:
+        platform = settings.set_platform(str(body.get("platform") or ""))
+        return {
+            "ok": True,
+            "platform": platform,
+            "label": platforms.label(platform),
+            "stats": db.stats(platform),
+        }
+
+    def changelog(self) -> dict:
+        path = Path(__file__).resolve().parent / "changelog.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return {"ok": False, "message": f"更新日志读取失败：{exc}", "versions": []}
+        data["ok"] = True
+        data["current"] = __version__
+        data["name"] = APP_NAME
+        return data
 
     def open_file(self, body: dict) -> dict:
         item = db.get_file(_safe_int(body.get("id")))
@@ -353,11 +419,11 @@ class Api:
         return {"ok": True, "settings": data}
 
     def rescan_root(self, body: dict) -> dict:
-        return scanner.job().start(full=True)
+        return scanner.job().start(full=True, platform=settings.current_platform())
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "WeSeek/" + __version__
+    server_version = f"{APP_NAME}/" + __version__
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # noqa: A003
@@ -434,7 +500,11 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/api/key":
                 return self._json(api.key_status())
             if route == "/api/settings":
-                return self._json({"settings": settings.load(), "home": str(paths.home_dir())})
+                return self._json({"settings": settings.load(), "home": str(paths.home_dir()),
+                                   "platform": settings.current_platform(),
+                                   "platforms": platforms.all_platforms()})
+            if route == "/api/changelog":
+                return self._json(api.changelog())
             if route == "/api/preview":
                 found = api.preview(query)
                 if not found:
@@ -448,16 +518,19 @@ class Handler(BaseHTTPRequestHandler):
                 data, ctype = found
                 return self._send(200, data, ctype)
             if route == "/api/chat/status":
-                return self._json(chat_source.connect())
+                return self._json(chat.connect())
             if route == "/api/chat/sessions":
-                st = chat_source.connect()
+                st = chat.connect()
                 return self._json({"ok": st.get("ok", False), "account": st.get("account", ""),
                                    "account_name": st.get("account_name", ""),
-                                   "message": st.get("message", ""), "sessions": chat_source.sessions()})
+                                   "platform": st.get("platform", settings.current_platform()),
+                                   "encrypted": st.get("encrypted", False),
+                                   "hint": st.get("hint", ""),
+                                   "message": st.get("message", ""), "sessions": chat.sessions()})
             if route == "/api/chat/messages":
                 sid = urllib.parse.parse_qs(parsed.query).get("session", [""])[0]
                 return self._json({"ok": True, "session": sid,
-                                   "messages": chat_source.messages(sid, limit=500)})
+                                   "messages": chat.messages(sid, limit=500)})
             if route.startswith("/api/"):
                 return self._json({"ok": False, "message": "未知接口"}, 404)
             return self._static(route)
@@ -485,9 +558,11 @@ class Handler(BaseHTTPRequestHandler):
             "/api/copy_path": lambda: api.copy_path(body),
             "/api/export": lambda: api.export(body),
             "/api/settings": lambda: api.save_settings(body),
+            "/api/platform": lambda: api.set_platform(body),
             "/api/rescan": lambda: api.rescan_root(body),
             "/api/enrich/start": lambda: api.enrich_start(body),
             "/api/key/extract": api.key_extract,
+            "/api/qq/key/extract": lambda: api.extract_qq_key(body),
             "/api/key": lambda: api.set_key(body),
             "/api/cleanup/dupes": lambda: api.cleanup_dupes(body),
             "/api/cleanup/zero": api.cleanup_zero,
@@ -517,6 +592,9 @@ def _key_watcher() -> None:
         time.sleep(60)
         try:
             conf = settings.load()
+            if settings.current_platform() != "wechat":
+                time.sleep(240)
+                continue
             if len(str(conf.get("image_key") or "")) == 32:
                 time.sleep(600)
                 continue
@@ -526,7 +604,9 @@ def _key_watcher() -> None:
                 enrich.job().start(try_key=False)
                 continue
             conn = db.connect()
-            row = conn.execute("SELECT path FROM files WHERE category='图片' ORDER BY mtime DESC LIMIT 1").fetchone()
+            row = conn.execute(
+                "SELECT path FROM files WHERE category='图片' AND platform='wechat' ORDER BY mtime DESC LIMIT 1"
+            ).fetchone()
             conn.close()
             if not row:
                 continue

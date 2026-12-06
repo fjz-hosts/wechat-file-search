@@ -167,6 +167,7 @@ def find_image_key(sample_dat: Path, process_names=("Weixin.exe", "WeChat.exe"),
                     capture_output=True,
                     text=True,
                     timeout=10,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 ).stdout or ""
             except Exception:
                 continue
@@ -237,13 +238,14 @@ def decode(data: bytes, aes_key: bytes | None) -> tuple[bytes, str]:
         image = plain_prefix + middle + tail
         kind = detect_ext(image)
         return image, kind
-    # 旧版单字节 XOR
-    if data[:3] in MAGICS:
+    # 普通图片（QQ 的图片、微信未加密的表情/截图等）
+    if data.startswith(MAGICS):
         return data, detect_ext(data)
     for key in range(256):
-        head = bytes(b ^ key for b in data[:4])
-        if head[:3] in MAGICS:
-            return bytes(b ^ key for b in data), detect_ext(bytes(b ^ key for b in data[:16]))
+        head = bytes(b ^ key for b in data[:8])
+        if head.startswith(MAGICS):
+            decoded = bytes(b ^ key for b in data)
+            return decoded, detect_ext(decoded)
     raise ValueError("无法识别的图片格式")
 
 

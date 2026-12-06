@@ -1,8 +1,8 @@
 /**
- * WeSeek · 桌面端主进程。
+ * ChatSeek · 桌面端主进程。
  *
  * Electron 只做壳：窗口、启动/关闭本机后端、选择目录、检查更新。
- * 真正的业务是本机 HTTP 服务（resources/backend/WeSeek.exe），
+ * 真正的业务是本机 HTTP 服务（resources/backend/ChatSeek.exe），
  * 窗口加载 http://127.0.0.1:<port>，全程只绑 127.0.0.1。
  */
 'use strict'
@@ -16,19 +16,24 @@ const { CloudService } = require('./cloud')
 const { apiBase } = require('./api-config')
 const { UpdateManager } = require('./updater')
 
+// appId 保持不变，安装包 GUID 才能沿用上次安装位置，静默更新不重新问目录
 const APP_ID = 'com.fjz.weseek'
-const APP_NAME = 'WeSeek'
+const APP_NAME = 'ChatSeek'
 const ROOT_DIR = path.resolve(__dirname, '..', '..', '..')
 
 app.setAppUserModelId(APP_ID)
 app.setName(APP_NAME)
-// 桌面端日志 / 更新缓存放 %APPDATA%\WeSeek；业务索引由后端自己放在程序目录 data 下
+// 桌面端日志 / 更新缓存放 %APPDATA%\ChatSeek；业务索引放 %APPDATA%\ChatSeek\data（开发时放仓库 data）
 const userDataDir = process.env.WXS_DESKTOP_USERDATA || path.join(app.getPath('appData'), APP_NAME)
-// 老版本叫“微信附件检索”，首次启动时把旧目录整体搬过来，索引与设置不丢
+// 旧版叫 WeSeek / 微信附件检索：首次启动时把旧目录整体搬过来，索引、设置、登录状态都不丢
 try {
-  const legacy = path.join(app.getPath('appData'), '微信附件检索')
-  if (!fs.existsSync(userDataDir) && fs.existsSync(legacy)) {
-    fs.renameSync(legacy, userDataDir)
+  const appData = app.getPath('appData')
+  for (const legacyName of ['WeSeek', '微信附件检索']) {
+    const legacy = path.join(appData, legacyName)
+    if (!fs.existsSync(userDataDir) && fs.existsSync(legacy)) {
+      fs.renameSync(legacy, userDataDir)
+      break
+    }
   }
 } catch {
   /* 迁移失败就按全新安装继续，不影响启动 */
@@ -38,7 +43,7 @@ app.setPath('userData', userDataDir)
 const LOG_DIR = path.join(userDataDir, 'logs')
 const LOG_FILE = path.join(LOG_DIR, 'desktop.log')
 const STATE_FILE = path.join(userDataDir, 'window.json')
-// 索引与缓存：安装版放 %APPDATA%\WeSeek\data（升级、卸载都不影响），
+// 索引与缓存：安装版放 %APPDATA%\ChatSeek\data（升级、卸载都不影响），
 // 开发时放仓库 data/，便于随项目清理。
 const BUSINESS_HOME = app.isPackaged ? path.join(userDataDir, 'data') : path.join(ROOT_DIR, 'data')
 
@@ -65,6 +70,7 @@ function log(...args) {
 prepareLog()
 
 let mainWindow = null
+let authWindow = null
 let splashWindow = null
 let backend = null
 let updater = null
@@ -175,6 +181,76 @@ function createWindow() {
   })
 }
 
+function createAuthWindow() {
+  if (authWindow && !authWindow.isDestroyed()) {
+    authWindow.focus()
+    return
+  }
+  authWindow = new BrowserWindow({
+    width: 900,
+    height: 600,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    show: false,
+    title: `${APP_NAME} · 登录`,
+    backgroundColor: '#f4f7f5',
+    icon: iconPath(),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  })
+  Menu.setApplicationMenu(null)
+  authWindow.loadFile(path.join(__dirname, 'auth.html'))
+  authWindow.once('ready-to-show', () => {
+    if (authWindow && !authWindow.isDestroyed()) authWindow.show()
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.close()
+      splashWindow = null
+    }
+  })
+  authWindow.on('closed', () => {
+    authWindow = null
+  })
+}
+
+async function openMain() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show()
+    mainWindow.focus()
+    return
+  }
+  createWindow()
+  await mainWindow.loadURL(backend.url)
+  log(`界面已加载 ${backend.url}`)
+  if (authWindow && !authWindow.isDestroyed()) {
+    authWindow.close()
+    authWindow = null
+  }
+  initUpdater()
+}
+
+function initUpdater() {
+  if (updater || !mainWindow) return
+  updater = new UpdateManager({
+    onState: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update:state', state)
+      }
+    },
+    log: (message) => log(message),
+    getWindow: () => mainWindow,
+    beforeInstall: () => {
+      if (backend) backend.stop()
+    },
+  })
+  updater.init()
+}
+
 async function boot() {
   createSplash()
   backend = new Backend({
@@ -187,8 +263,11 @@ async function boot() {
     onExit: (code) => {
       if (quitting) return
       log(`后端意外退出 code=${code}`)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        dialog.showMessageBox(mainWindow, {
+      const parent = mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow
+        : (authWindow && !authWindow.isDestroyed() ? authWindow : null)
+      if (parent) {
+        dialog.showMessageBox(parent, {
           type: 'error',
           title: '本机服务已停止',
           message: '索引服务意外退出',
@@ -229,25 +308,19 @@ async function boot() {
     version: app.getVersion(),
     log: (line) => log(line),
   })
-  cloud.init().catch((error) => log(`[账号] 初始化失败：${error.message}`))
+  try {
+    await cloud.init()
+  } catch (error) {
+    log(`[账号] 初始化失败：${error.message}`)
+  }
 
-  createWindow()
-  await mainWindow.loadURL(backend.url)
-  log(`界面已加载 ${backend.url}`)
-
-  updater = new UpdateManager({
-    onState: (state) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update:state', state)
-      }
-    },
-    log: (message) => log(message),
-    getWindow: () => mainWindow,
-    beforeInstall: () => {
-      if (backend) backend.stop()
-    },
-  })
-  updater.init()
+  // 强制登录：没有有效登录态就只显示登录/注册窗口，功能界面不加载
+  if (cloud.status().loggedIn) {
+    await openMain()
+  } else {
+    log('未登录：进入登录门禁')
+    createAuthWindow()
+  }
 }
 
 function registerIpc() {
@@ -279,9 +352,16 @@ function registerIpc() {
 
   ipcMain.handle('app:version', () => app.getVersion())
 
+  // 登录成功后由 auth.html 通知：关掉门禁窗，加载主界面
+  ipcMain.on('auth:done', () => {
+    openMain().catch((error) => log(`[账号] 打开主界面失败：${error.message}`))
+  })
+
+  ipcMain.handle('update:state', () => (updater ? updater.snapshot() : { status: 'idle', percent: 0 }))
+
   ipcMain.handle('update:check', async () => {
     if (!updater) return { status: 'idle', message: '更新模块未就绪' }
-    await updater.check({ manual: true })
+    const result = await updater.check({ manual: true })
     const state = updater.snapshot()
     const map = {
       checking: '正在检查更新…',
@@ -291,7 +371,7 @@ function registerIpc() {
       none: '已经是最新版本',
       error: '暂时连不上更新服务器，不影响使用',
     }
-    return { ...state, message: map[state.status] || state.message || '已检查' }
+    return { ...state, ...result, message: map[state.status] || result?.message || state.message || '已检查' }
   })
 
   ipcMain.handle('cloud:status', () =>
@@ -300,7 +380,18 @@ function registerIpc() {
       : { configured: false, loggedIn: false, user: null, telemetryEnabled: false, apiBase: '' },
   )
   handleCloud('cloud:login', (payload) => cloud.login(payload?.account || '', payload?.password || ''))
-  handleCloud('cloud:logout', () => cloud.logout())
+  // 退出登录后立刻回到门禁，未登录不能用任何功能
+  ipcMain.handle('cloud:logout', async () => {
+    try {
+      if (!cloud) throw new Error('数据后台未就绪')
+      const status = cloud.logout()
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close()
+      createAuthWindow()
+      return { ok: true, ...status }
+    } catch (error) {
+      return { ok: false, message: error?.message || String(error) }
+    }
+  })
   handleCloud('cloud:me', () => cloud.me())
   handleCloud('cloud:sendCode', (payload) => cloud.sendCode(payload?.purpose, payload?.email || ''))
   handleCloud('cloud:register', (payload) => cloud.register(payload || {}))

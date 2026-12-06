@@ -1,7 +1,7 @@
 /**
  * 本机后端的启动、健康检查与关闭。
  *
- * 打包后后端是 resources/backend/WeSeek.exe（PyInstaller onedir）；
+ * 打包后后端是 resources/backend/ChatSeek.exe（PyInstaller onedir）；
  * 开发时直接跑仓库根目录下的 Python 包（python -m app.main）。
  */
 'use strict'
@@ -87,7 +87,7 @@ class Backend {
   }
 
   _compatible(info) {
-    const name = this.options.appName || 'WeSeek'
+    const name = this.options.appName || 'ChatSeek'
     if (info.name && info.name !== name) return false
     if (this.options.version && info.version && info.version !== this.options.version) return false
     return true
@@ -95,7 +95,7 @@ class Backend {
 
   command() {
     if (this.options.isPackaged) {
-      const exe = path.join(process.resourcesPath, 'backend', 'WeSeek.exe')
+      const exe = path.join(process.resourcesPath, 'backend', 'ChatSeek.exe')
       return { command: exe, args: [], cwd: path.dirname(exe), label: exe }
     }
     const root = this.options.rootDir

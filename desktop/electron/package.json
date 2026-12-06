@@ -1,8 +1,8 @@
 {
-  "name": "weseek",
-  "productName": "WeSeek",
-  "version": "1.4.2",
-  "description": "微信附件与聊天记录本地检索工具（Windows 桌面端）",
+  "name": "chatseek",
+  "productName": "ChatSeek",
+  "version": "2.0.0",
+  "description": "ChatSeek · 微信 / QQ 聊天附件本地检索工具（Windows 桌面端）",
   "author": {
     "name": "fjz"
   },
@@ -23,7 +23,7 @@
   },
   "build": {
     "appId": "com.fjz.weseek",
-    "productName": "WeSeek",
+    "productName": "ChatSeek",
     "copyright": "Copyright © 2026 fjz",
     "asar": true,
     "directories": {
@@ -36,7 +36,7 @@
     ],
     "extraResources": [
       {
-        "from": "../../dist/WeSeek",
+        "from": "../../dist/ChatSeek",
         "to": "backend"
       },
       {
@@ -58,7 +58,7 @@
           ]
         }
       ],
-      "artifactName": "WeSeek-Setup-${version}.${ext}",
+      "artifactName": "ChatSeek-Setup-${version}.${ext}",
       "requestedExecutionLevel": "asInvoker"
     },
     "nsis": {
@@ -68,14 +68,15 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "WeSeek",
+      "shortcutName": "ChatSeek",
+      "include": "build/installer.nsh",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
       "language": "2052",
-      "artifactName": "WeSeek-Setup-${version}.${ext}"
+      "artifactName": "ChatSeek-Setup-${version}.${ext}"
     },
     "publish": [
       {

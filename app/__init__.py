@@ -1,4 +1,4 @@
-"""微信附件与聊天记录本地检索工具（一期：文件索引底座）。"""
+"""ChatSeek：微信 / QQ 聊天附件本地检索工具。"""
 
-__version__ = "1.4.2"
-APP_NAME = "WeSeek"
+__version__ = "2.0.0"
+APP_NAME = "ChatSeek"

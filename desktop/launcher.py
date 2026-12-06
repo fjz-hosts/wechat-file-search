@@ -1,4 +1,4 @@
-"""WeSeek · 后端启动器（PyInstaller 入口）。
+"""ChatSeek · 后端启动器（PyInstaller 入口）。
 
 桌面端由 Electron 拉起：WXS_EMBEDDED=1、WXS_PORT=<端口>，
 启动完成后打印 WXS_READY，随后由 Electron 加载 http://127.0.0.1:<端口>。

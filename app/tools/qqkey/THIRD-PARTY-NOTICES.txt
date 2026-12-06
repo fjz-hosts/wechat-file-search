@@ -1,0 +1,14 @@
+QQBackup / qq-win-db-key
+========================
+
+本目录内的 windows_ntqq_get_key.ps1 来自：
+
+  https://github.com/QQBackup/qq-win-db-key
+  scripts/windows/ntqq/windows_ntqq_get_key.ps1
+
+作者：LY <https://github.com/Young-Lord>
+许可：非商用开源协议 第1版（见同目录 LICENSE）
+
+本文件为原样复制，未修改。ChatSeek 仅在用户主动点击「自动提取密钥」时
+调用本脚本；脚本会短暂关闭并重新启动 QQ，用于读取本机 QQ 数据库口令。
+仅在个人非商业用途下随 ChatSeek 分发。若需商业使用，请先取得原作者书面许可。

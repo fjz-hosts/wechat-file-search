@@ -19,7 +19,7 @@ import string
 from pathlib import Path
 from typing import Iterable
 
-from . import settings
+from . import platforms, qq, settings
 
 ROOT_NAMES = ("xwechat_files", "WeChat Files")
 _XWECHAT_CONFIG = Path(os.environ.get("APPDATA", "")) / "Tencent" / "xwechat" / "config"
@@ -98,8 +98,10 @@ def _documents_dirs() -> list[Path]:
     return dirs
 
 
-def normalize_root(path: str | Path) -> Path | None:
+def normalize_root(path: str | Path, platform: str = "wechat") -> Path | None:
     """把用户选的任意层级路径归一成真正的数据根目录。"""
+    if platforms.normalize(platform) == "qq":
+        return qq.normalize_root(path)
     try:
         p = Path(str(path)).expanduser()
         if not p.exists():
@@ -129,8 +131,10 @@ def _version_of(root: Path) -> str:
     return "未知"
 
 
-def accounts_of(root: Path) -> list[str]:
+def accounts_of(root: Path, platform: str = "wechat") -> list[str]:
     """根目录下的账号目录。"""
+    if platforms.normalize(platform) == "qq":
+        return qq.accounts_of(root)
     result = []
     try:
         for entry in os.scandir(root):
@@ -150,38 +154,44 @@ def accounts_of(root: Path) -> list[str]:
     return result
 
 
-def is_valid_root(root: Path) -> bool:
-    return bool(accounts_of(root))
+def is_valid_root(root: Path, platform: str = "wechat") -> bool:
+    return bool(accounts_of(root, platform))
 
 
-def discover() -> list[dict]:
+def discover(platform: str | None = None) -> list[dict]:
     """返回探测到的数据根目录列表（含来源说明）。"""
+    key = platforms.normalize(platform or settings.current_platform())
+    platform_key = key
+    manual = {_norm(p) for p in settings.manual_dirs(key)}
+    if key == "qq":
+        return qq.discover(settings.manual_dirs(key))
+
     seen: dict[str, dict] = {}
-    manual = {_norm(p) for p in settings.manual_dirs()}
 
     def push(raw_path: str | Path, source: str, note: str = "") -> None:
-        root = normalize_root(raw_path)
+        root = normalize_root(raw_path, platform_key)
         if not root:
             return
-        key = _norm(root)
-        if key in seen:
+        root_key = _norm(root)
+        if root_key in seen:
             if source == "手动添加":
-                seen[key]["source"] = source
+                seen[root_key]["source"] = source
             return
-        accounts = accounts_of(root)
+        accounts = accounts_of(root, platform_key)
         if not accounts:
             return
-        seen[key] = {
+        seen[root_key] = {
             "path": str(root),
             "version": _version_of(root),
             "accounts": accounts,
             "source": source,
-            "manual": key in manual,
+            "manual": root_key in manual,
             "note": note,
+            "platform": platform_key,
         }
 
     # 1. 手动添加（最高优先级）
-    for item in settings.manual_dirs():
+    for item in settings.manual_dirs(platform_key):
         push(item, "手动添加")
 
     # 2. 微信配置里记录的路径
@@ -203,11 +213,14 @@ def discover() -> list[dict]:
     return roots
 
 
-def iter_files(root: Path, account: str, version: str) -> Iterable[dict]:
+def iter_files(root: Path, account: str, version: str, platform: str = "wechat") -> Iterable[dict]:
     """遍历一个账号下值得入库的文件，返回分类与元数据。
 
-    只读：不打开、不修改任何微信文件。
+    只读：不打开、不修改任何微信 / QQ 文件。
     """
+    if platforms.normalize(platform) == "qq":
+        yield from qq.iter_files(root, account, version)
+        return
     base = root / account
     if version == "4.x":
         yield from _walk_4x(base, root, account)
@@ -345,10 +358,13 @@ def _meta(path: Path, root: Path, account: str, category: str, rel_parts: tuple[
         "path": str(path),
         "root": str(root),
         "account": account,
+        "platform": "wechat",
         "category": category,
         "ext": path.suffix.lower().lstrip("."),
         "name": path.name,
         "size": size,
         "mtime": mtime,
         "ym": _ym_of(rel_parts),
+        "thumb": "",
+        "cover": "",
     }

@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 4, 2, 0),
-    prodvers=(1, 4, 2, 0),
+    filevers=(2, 0, 0, 0),
+    prodvers=(2, 0, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -13,13 +13,13 @@ VSVersionInfo(
     StringFileInfo([
       StringTable('080404b0', [
         StringStruct('CompanyName', 'fjz'),
-        StringStruct('FileDescription', 'WeSeek · 本地索引服务'),
-        StringStruct('FileVersion', '1.4.2.0'),
-        StringStruct('InternalName', 'WeSeek'),
+        StringStruct('FileDescription', 'ChatSeek · 微信 / QQ 本地索引服务'),
+        StringStruct('FileVersion', '2.0.0.0'),
+        StringStruct('InternalName', 'ChatSeek'),
         StringStruct('LegalCopyright', 'Copyright (C) 2026 fjz'),
-        StringStruct('OriginalFilename', 'WeSeek.exe'),
-        StringStruct('ProductName', 'WeSeek'),
-        StringStruct('ProductVersion', '1.4.2.0')
+        StringStruct('OriginalFilename', 'ChatSeek.exe'),
+        StringStruct('ProductName', 'ChatSeek'),
+        StringStruct('ProductVersion', '2.0.0.0')
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])

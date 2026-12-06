@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from . import db, detect, settings
+from . import db, detect, platforms, settings
 from .text import MAX_ANY_BYTES, extract, tokens_text
 
 _WRITE_LOCK = threading.RLock()
@@ -45,6 +45,7 @@ class ScanJob:
         return {
             "running": False,
             "stage": "idle",
+            "platform": "",
             "total": 0,
             "done": 0,
             "current": "",
@@ -85,14 +86,25 @@ class ScanJob:
             if len(errors) > 40:
                 del errors[:-40]
 
-    def start(self, full: bool = False) -> dict[str, Any]:
+    def start(self, full: bool = False, platform: str | None = None) -> dict[str, Any]:
+        platform_key = platforms.normalize(platform or settings.current_platform())
         with self._lock:
             if self._state["running"]:
                 return {"ok": False, "message": "扫描已在进行中"}
             self._state = self._idle()
-            self._state.update({"running": True, "stage": "prepare", "started_at": time.time(), "message": "正在探测数据目录…"})
+            self._state.update(
+                {
+                    "running": True,
+                    "stage": "prepare",
+                    "platform": platform_key,
+                    "started_at": time.time(),
+                    "message": f"正在探测{platforms.label(platform_key)}数据目录…",
+                }
+            )
             self._cancel.clear()
-            self._thread = threading.Thread(target=self._run, args=(full,), name="wxs-scan", daemon=True)
+            self._thread = threading.Thread(
+                target=self._run, args=(full, platform_key), name="wxs-scan", daemon=True
+            )
             self._thread.start()
         return {"ok": True}
 
@@ -104,20 +116,23 @@ class ScanJob:
         return {"ok": True}
 
     # ------------------------------------------------------------- 主流程
-    def _run(self, full: bool) -> None:
+    def _run(self, full: bool, platform_key: str) -> None:
         conn = db.connect()
         try:
-            roots = detect.discover()
+            roots = detect.discover(platform_key)
             if not roots:
                 self._patch(
                     running=False,
                     stage="error",
-                    message="没有找到微信数据目录，可在设置里手动添加",
+                    message=f"没有找到{platforms.label(platform_key)}数据目录，可在设置里手动添加",
                     finished_at=time.time(),
                 )
                 return
 
-            self._patch(stage="enumerate", message=f"正在枚举 {len(roots)} 个数据目录…")
+            self._patch(
+                stage="enumerate",
+                message=f"正在枚举 {len(roots)} 个{platforms.label(platform_key)}数据目录…",
+            )
             entries: list[dict] = []
             for root in roots:
                 if self._cancel.is_set():
@@ -125,7 +140,7 @@ class ScanJob:
                 root_path = Path(root["path"])
                 for account in root["accounts"]:
                     try:
-                        for meta in detect.iter_files(root_path, account, root["version"]):
+                        for meta in detect.iter_files(root_path, account, root["version"], platform_key):
                             entries.append(meta)
                             if len(entries) % 400 == 0:
                                 self._patch(current=str(Path(meta["path"]).parent), total=len(entries))
@@ -147,7 +162,7 @@ class ScanJob:
                     self._patch(running=False, stage="cancelled", message="已取消", finished_at=time.time())
                     return
                 try:
-                    self._index_one(conn, meta, seen, full)
+                    self._index_one(conn, meta, seen, full, platform_key)
                 except Exception as exc:
                     self._error(f"{meta['name']}：{exc}")
                 if index % 25 == 0 or index == total:
@@ -160,12 +175,15 @@ class ScanJob:
                         conn.commit()
 
             conn.commit()
-            self._prune(conn, scanned_roots, seen)
+            self._prune(conn, scanned_roots, seen, platform_key)
 
             now = time.time()
             text = dt.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M")
-            db.set_meta("last_scan", str(now))
-            db.set_meta("last_scan_text", text)
+            db.set_meta(f"last_scan:{platform_key}", str(now))
+            db.set_meta(f"last_scan_text:{platform_key}", text)
+            if platform_key == "wechat":
+                db.set_meta("last_scan", str(now))
+                db.set_meta("last_scan_text", text)
             with self._lock:
                 summary = f"索引完成：新增 {self._state['added']} · 更新 {self._state['updated']} · 移除 {self._state['removed']}"
             self._patch(running=False, stage="done", done=total, percent=100, message=summary, finished_at=now)
@@ -185,7 +203,7 @@ class ScanJob:
         finally:
             conn.close()
 
-    def _index_one(self, conn, meta: dict, seen: set[str], full: bool) -> None:
+    def _index_one(self, conn, meta: dict, seen: set[str], full: bool, platform_key: str) -> None:
         path = meta["path"]
         key = os.path.normcase(path)
         seen.add(key)
@@ -215,12 +233,13 @@ class ScanJob:
         with _WRITE_LOCK:
             if row is None:
                 cur = conn.execute(
-                    """INSERT INTO files(path, root, account, category, ext, name, size, mtime, ym, hash_head, text_state, text_len, seen_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    """INSERT INTO files(path, root, account, platform, category, ext, name, size, mtime, ym, hash_head, thumb, cover, text_state, text_len, seen_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         path,
                         meta["root"],
                         meta["account"],
+                        platform_key,
                         meta["category"],
                         meta["ext"],
                         meta["name"],
@@ -228,6 +247,8 @@ class ScanJob:
                         meta["mtime"],
                         meta["ym"],
                         hash_head,
+                        meta.get("thumb") or "",
+                        meta.get("cover") or "",
                         state,
                         len(body),
                         time.time(),
@@ -238,11 +259,12 @@ class ScanJob:
             else:
                 file_id = row["id"]
                 conn.execute(
-                    """UPDATE files SET root=?, account=?, category=?, ext=?, name=?, size=?, mtime=?, ym=?,
-                       hash_head=?, text_state=?, text_len=?, seen_at=? WHERE id=?""",
+                    """UPDATE files SET root=?, account=?, platform=?, category=?, ext=?, name=?, size=?, mtime=?, ym=?,
+                       hash_head=?, thumb=?, cover=?, text_state=?, text_len=?, seen_at=? WHERE id=?""",
                     (
                         meta["root"],
                         meta["account"],
+                        platform_key,
                         meta["category"],
                         meta["ext"],
                         meta["name"],
@@ -250,6 +272,8 @@ class ScanJob:
                         meta["mtime"],
                         meta["ym"],
                         hash_head or row["hash_head"] or "",
+                        meta.get("thumb") or "",
+                        meta.get("cover") or "",
                         state,
                         len(body),
                         time.time(),
@@ -278,8 +302,10 @@ class ScanJob:
         with self._lock:
             self._state[field] = int(self._state.get(field, 0)) + amount
 
-    def _prune(self, conn, scanned_roots: set[str], seen: set[str]) -> None:
-        rows = conn.execute("SELECT id, path, root FROM files").fetchall()
+    def _prune(self, conn, scanned_roots: set[str], seen: set[str], platform_key: str = "wechat") -> None:
+        rows = conn.execute(
+            "SELECT id, path, root FROM files WHERE platform=?", (platform_key,)
+        ).fetchall()
         remove_ids = []
         for row in rows:
             if os.path.normcase(row["root"]) not in scanned_roots:

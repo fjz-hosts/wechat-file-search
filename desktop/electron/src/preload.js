@@ -6,11 +6,16 @@ contextBridge.exposeInMainWorld('wxs', {
   chooseFolder: () => ipcRenderer.invoke('dialog:chooseFolder'),
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
+  getUpdateState: () => ipcRenderer.invoke('update:state'),
   version: () => ipcRenderer.invoke('app:version'),
   onUpdateState: (callback) => {
     const handler = (_event, state) => callback(state)
     ipcRenderer.on('update:state', handler)
     return () => ipcRenderer.removeListener('update:state', handler)
+  },
+  // 登录门禁：账号校验通过后通知主进程打开主界面
+  auth: {
+    done: () => ipcRenderer.send('auth:done'),
   },
   // 数据后台：账号 / 反馈 / 匿名统计（地址在 src/api-config.js 配置）
   cloud: {

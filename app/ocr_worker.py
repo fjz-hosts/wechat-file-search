@@ -1,8 +1,8 @@
 """独立 OCR 子进程：避免某些图片让 Windows OCR 卡死时拖住整个识别任务。
 
 两种用法：
-    WeSeek.exe --ocr-worker <image> <out.txt>      单张（调试用）
-    WeSeek.exe --ocr-worker --server <工作目录>     常驻服务，父进程用 req/res 文件通信
+    ChatSeek.exe --ocr-worker <image> <out.txt>      单张（调试用）
+    ChatSeek.exe --ocr-worker --server <工作目录>     常驻服务，父进程用 req/res 文件通信
 
 常驻模式只启动一次 PyInstaller 进程，避免每张图片都重新加载一遍程序。
 """

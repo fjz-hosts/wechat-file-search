@@ -68,9 +68,9 @@ def _recycle(paths_to_delete: list[str]) -> tuple[int, list[str]]:
     return ok, failed
 
 
-def exact_duplicates(limit: int = 200) -> dict:
+def exact_duplicates(limit: int = 200, platform: str = "") -> dict:
     """先按大小+前 1MB 分组，再对候选做整文件 SHA-256，只保留完全一致的组。"""
-    base = db.duplicates(limit=limit)
+    base = db.duplicates(limit=limit, platform=platform)
     groups = []
     wasted = 0
     for group in base["groups"]:
@@ -157,12 +157,16 @@ def cleanup_duplicates(actions: list[dict]) -> dict:
     }
 
 
-def candidates() -> dict:
+def candidates(platform: str = "") -> dict:
     now = time.time()
-    zero = [r for r in db.files_where("size = 0", limit=500)]
+    zero = [r for r in db.files_where("size = 0", limit=500, platform=platform)]
     old = [
         r
-        for r in db.files_where(f"size >= {300 * 1024 * 1024} AND mtime > 0 AND mtime < {now - 365 * 86400}", limit=200)
+        for r in db.files_where(
+            f"size >= {300 * 1024 * 1024} AND mtime > 0 AND mtime < {now - 365 * 86400}",
+            limit=200,
+            platform=platform,
+        )
     ]
     return {
         "zero": {"count": len(zero), "size": 0, "items": zero},

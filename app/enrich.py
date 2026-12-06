@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import io
 import json
 import os
 import re
@@ -133,7 +134,7 @@ def _atomic_write(path: Path, text: str) -> None:
 
 def _start_ocr_server() -> dict[str, Any]:
     global _OCR_SERVER
-    workdir = Path(tempfile.mkdtemp(prefix="weseek-ocr-srv-"))
+    workdir = Path(tempfile.mkdtemp(prefix="chatseek-ocr-srv-"))
     if getattr(sys, "frozen", False):
         command = [sys.executable, "--ocr-worker", "--server", str(workdir)]
     else:
@@ -237,6 +238,29 @@ def _find_ffmpeg() -> str:
     return ""
 
 
+def wxgf_to_jpg(data: bytes) -> bytes:
+    """把微信 4.x 的 wxgf（HEVC 裸流）转成 jpg。
+
+    用 PyAV 在进程内解码，不启动 ffmpeg 进程，避免弹出黑色控制台窗口。
+    """
+    if not data.startswith(b"wxgf"):
+        return data
+    start = data.find(b"\x00\x00\x00\x01")
+    if start < 0:
+        return b""
+    try:
+        import av
+
+        container = av.open(io.BytesIO(data[start:]), format="hevc")
+        frame = next(container.decode(video=0))
+        image = frame.to_image().convert("RGB")
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=90)
+        return out.getvalue()
+    except Exception:
+        return b""
+
+
 def _video_cover_by_shell(path: Path, target: Path) -> bool:
     from . import shellthumb
 
@@ -328,7 +352,7 @@ class EnrichJob:
 
             conn = db.connect()
             image_rows = conn.execute(
-                """SELECT f.id, f.path, COALESCE(m.state, '') AS state
+                """SELECT f.id, f.path, f.platform, COALESCE(m.state, '') AS state
                    FROM files f LEFT JOIN media m ON m.file_id=f.id
                    WHERE f.category='图片'"""
             ).fetchall()
@@ -339,7 +363,7 @@ class EnrichJob:
                 if row["state"] not in ("ok", "unsupported") or not thumb_path(row["id"]).exists()
             ]
             video_rows = conn.execute(
-                """SELECT f.id, f.path, COALESCE(m.state, '') AS state
+                """SELECT f.id, f.path, f.platform, COALESCE(m.state, '') AS state
                    FROM files f LEFT JOIN media m ON m.file_id=f.id
                    WHERE f.category='视频'"""
             ).fetchall()
@@ -350,10 +374,14 @@ class EnrichJob:
             ]
             conn.close()
 
-            downloader = _media_downloader() if images else None
+            # 微信图片是加密的 .dat，需要密钥；QQ 图片是普通图片，直接解码
+            wechat_images = [r for r in images if (r["platform"] or "wechat") == "wechat"]
+            plain_images = [r for r in images if (r["platform"] or "wechat") != "wechat"]
+
+            downloader = _media_downloader() if wechat_images else None
             media_key = None
-            if images and downloader is not None:
-                self._patch(stage="key", message="正在获取图片密钥…", total=len(images))
+            if wechat_images and downloader is not None:
+                self._patch(stage="key", message="正在获取微信图片密钥…", total=len(wechat_images))
                 try:
                     media_key = downloader.detect_image_key()
                 except Exception:
@@ -361,38 +389,38 @@ class EnrichJob:
                 if media_key:
                     aes_text, _xor_key = media_key
                     settings.save({"image_key": aes_text.encode("ascii").hex()})
-                    self._patch(message="已获取图片密钥，开始解密…")
+                    self._patch(message="已获取微信图片密钥，开始解密…")
                 else:
                     self._patch(
                         need_key=True,
-                        message="需要图片密钥：请打开微信并查看任意图片，再点「提取密钥」",
+                        message="微信图片需要密钥：请打开微信并查看任意图片，再点「提取密钥」",
                     )
-                    self._mark_need_key([r["id"] for r in images])
-            elif images and aes_key is None and try_key:
-                self._patch(stage="key", message="正在从微信进程读取图片密钥…", total=len(images))
+                    self._mark_need_key([r["id"] for r in wechat_images])
+            elif wechat_images and aes_key is None and try_key:
+                self._patch(stage="key", message="正在从微信进程读取图片密钥…", total=len(wechat_images))
                 try:
-                    aes_key = imagecrypt.find_image_key(Path(images[0]["path"]))
+                    aes_key = imagecrypt.find_image_key(Path(wechat_images[0]["path"]))
                 except Exception:
                     aes_key = None
                 if aes_key:
                     settings.save({"image_key": aes_key.hex()})
-                    self._patch(message="已获取图片密钥，开始解密…")
+                    self._patch(message="已获取微信图片密钥，开始解密…")
                 else:
                     self._patch(
                         need_key=True,
-                        message="需要图片密钥：请打开微信并查看任意两张图片，然后点“提取密钥”",
+                        message="微信图片需要密钥：请打开微信并查看任意图片，然后点「提取密钥」",
                     )
-                    self._mark_need_key([r["id"] for r in images])
-            elif images and aes_key is None:
+                    self._mark_need_key([r["id"] for r in wechat_images])
+            elif wechat_images and aes_key is None:
                 self._patch(need_key=True)
-                self._mark_need_key([r["id"] for r in images])
+                self._mark_need_key([r["id"] for r in wechat_images])
 
             total = len(images) + len(videos)
             self._patch(stage="media", total=total, done=0, message=f"共 {total} 个图片/视频待处理")
             do_ocr = bool(conf.get("ocr_enabled", True))
             done = 0
             has_media_key = media_key is not None and downloader is not None
-            for row in images:
+            for row in wechat_images:
                 if self._cancel.is_set():
                     break
                 if not has_media_key and aes_key is None:
@@ -402,11 +430,8 @@ class EnrichJob:
                     if has_media_key:
                         image = downloader.decrypt_image(str(path), media_key[0], media_key[1])
                         if image[:4] == b"wxgf":
-                            # 微信动画表情容器：组件自带 ffmpeg 时转成 jpg，转不了就跳过
-                            try:
-                                image = downloader._wxgf_to_jpg(image) or b""
-                            except Exception:
-                                image = b""
+                            # 微信动画表情容器：转成 jpg，转不了就跳过
+                            image = wxgf_to_jpg(image)
                             if not image:
                                 db.set_media(file_id, "unsupported", "", 0, 0)
                                 done += 1
@@ -424,6 +449,23 @@ class EnrichJob:
                     _log(f"图片 {path.name}: {exc}")
                 done += 1
                 self._patch(done=done, message=f"正在识别图片 {done}/{total}")
+
+            for row in plain_images:
+                if self._cancel.is_set():
+                    break
+                file_id, path = row["id"], Path(row["path"])
+                try:
+                    state, text, width, height = process_image(file_id, path, None, do_ocr)
+                    db.set_media(file_id, state, text, width, height)
+                    if text:
+                        self._patch(ocr_ok=int(self.snapshot().get("ocr_ok", 0)) + 1)
+                except Exception as exc:
+                    db.set_media(file_id, "fail", "", 0, 0)
+                    self._patch(failed=int(self.snapshot().get("failed", 0)) + 1)
+                    _log(f"图片 {path.name}: {exc}")
+                done += 1
+                self._patch(done=done, message=f"正在识别图片 {done}/{total}")
+
             for row in videos:
                 if self._cancel.is_set():
                     break
@@ -435,9 +477,18 @@ class EnrichJob:
 
             db.set_meta("last_enrich", str(time.time()))
             need_key = bool(self.snapshot().get("need_key"))
-            message = f"识别完成：图片 {0 if need_key else len(images)} · 视频 {len(videos)}" + (f" · OCR {self.snapshot().get('ocr_ok', 0)}" if do_ocr and not need_key else "")
+            parts = []
+            if plain_images:
+                parts.append(f"QQ/普通图片 {len(plain_images)}")
+            if wechat_images:
+                parts.append(f"微信图片 {0 if need_key else len(wechat_images)}")
+            if videos:
+                parts.append(f"视频 {len(videos)}")
+            message = "识别完成：" + (" · ".join(parts) if parts else "无需处理")
+            if do_ocr and not need_key:
+                message += f" · OCR {self.snapshot().get('ocr_ok', 0)}"
             if need_key:
-                message = "视频封面已处理；图片需要密钥：打开微信查看两张图片后点「提取密钥」"
+                message = "QQ 图片与视频封面已处理；微信图片需要密钥：打开微信查看图片后点「提取密钥」"
             self._patch(
                 running=False,
                 stage="done",
@@ -450,7 +501,6 @@ class EnrichJob:
             self._patch(running=False, stage="error", message=f"识别失败：{exc}", finished_at=time.time())
         finally:
             stop_ocr_server()
-
     def _mark_need_key(self, ids: list[int]) -> None:
         for file_id in ids:
             db.set_media(file_id, "need_key", "", 0, 0)

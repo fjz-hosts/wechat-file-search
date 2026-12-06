@@ -46,6 +46,7 @@ def _pids(names=("Weixin.exe", "WeChat.exe")) -> list[int]:
             out = subprocess.run(
                 ["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
                 capture_output=True, text=True, timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).stdout or ""
         except Exception:
             continue

@@ -41,7 +41,7 @@ if (-not $shell) {
 if (-not $shell) { $shell = "powershell.exe" }
 
 Write-Host "=============================================="
-Write-Host " WeSeek · 发版  $Repo"
+Write-Host " ChatSeek · 发版  $Repo"
 Write-Host "=============================================="
 
 # ---- 1. 版本号 ----
@@ -57,6 +57,15 @@ if ($Version) {
     }
 }
 $version = $next.ToString(3)
+
+# 每次发版必须有用户可见的更新日志，否则界面里的「更新日志」会缺一段
+$clPath = "app/changelog.json"
+if (Test-Path $clPath) {
+    $cl = [System.IO.File]::ReadAllText($clPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    if (-not ($cl.versions | Where-Object { $_.version -eq $version })) {
+        throw "app/changelog.json 里还没有 v$version 的更新内容，请先补更新日志（同时更新 CHANGELOG.md）"
+    }
+}
 
 $text = [System.IO.File]::ReadAllText($pkgPath, [System.Text.Encoding]::UTF8)
 $text = [regex]::Replace($text, '("version"\s*:\s*")[^"]*(")', ('${1}' + $version + '${2}'), 1)
@@ -101,7 +110,7 @@ if (-not $SkipBuild) {
 
 # ---- 3. 校验 latest.yml（保留相对文件名，客户端可自由切换镜像）----
 $ymlPath = "release/latest.yml"
-$exeName = "WeSeek-Setup-$version.exe"
+$exeName = "ChatSeek-Setup-$version.exe"
 $yml = [System.IO.File]::ReadAllText($ymlPath, [System.Text.Encoding]::UTF8)
 if ($yml -notmatch [regex]::Escape($exeName)) { throw "latest.yml 与安装包版本不一致：$ymlPath" }
 if ($yml -match "(?m)^path:\s*https?://") {
@@ -111,7 +120,7 @@ if ($yml -match "(?m)^path:\s*https?://") {
     [System.IO.File]::WriteAllText($ymlPath, $yml, $utf8)
 }
 
-$setup = "release/WeSeek-Setup-$version.exe"
+$setup = "release/ChatSeek-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "找不到安装包 $setup" }
 Write-Host ("安装包：{0}  {1} MB" -f $setup, [math]::Round((Get-Item $setup).Length / 1MB, 1))
 

@@ -2,7 +2,7 @@
 
 程序目录整体拷到任何位置都能直接用：索引、缓存、配置默认放在
 “程序目录 / data” 下；程序目录不可写（例如装在只读目录）时自动退到
-%LOCALAPPDATA%\\WeSeek\\data。删掉 data 目录不会丢失任何原始数据。
+%LOCALAPPDATA%\\ChatSeek\\data。删掉 data 目录不会丢失任何原始数据。
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-APP_DIR_NAME = "WeSeek"
+APP_DIR_NAME = "ChatSeek"
 
 
 def app_dir() -> Path:

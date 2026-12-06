@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ChatSeek · 登录</title>
+<style>
+  :root{
+    --g:#16b364; --g2:#0f9d58; --ink:#182230; --dim:#697586; --line:#e3e8ee;
+    --bg:#f4f7f5;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden}
+  body{
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;
+    background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;
+  }
+  .app{display:flex;height:100vh}
+  /* 左侧品牌区 */
+  .side{
+    width:300px;flex:none;padding:38px 30px;color:#fff;position:relative;overflow:hidden;
+    background:linear-gradient(160deg,#12734a,#0f9d58 55%,#16b364);
+  }
+  .side::after{
+    content:"";position:absolute;width:420px;height:420px;border-radius:50%;
+    right:-190px;bottom:-170px;background:rgba(255,255,255,.10);
+  }
+  .side::before{
+    content:"";position:absolute;width:260px;height:260px;border-radius:50%;
+    left:-120px;top:-90px;background:rgba(255,255,255,.08);
+  }
+  .logo{width:56px;height:56px;border-radius:16px;background:rgba(255,255,255,.16);
+    display:flex;align-items:center;justify-content:center;position:relative;z-index:2}
+  .logo img{width:38px;height:38px;border-radius:10px;display:block}
+  .side h1{font-size:27px;margin-top:22px;letter-spacing:-.5px;position:relative;z-index:2}
+  .side p{font-size:13px;line-height:1.75;color:rgba(255,255,255,.82);margin-top:10px;position:relative;z-index:2}
+  .side ul{list-style:none;margin-top:34px;position:relative;z-index:2}
+  .side li{font-size:13px;color:rgba(255,255,255,.9);display:flex;gap:9px;margin-bottom:15px;line-height:1.5}
+  .side li i{font-style:normal;opacity:.85}
+  .side .foot{position:absolute;left:30px;bottom:26px;font-size:12px;color:rgba(255,255,255,.62);z-index:2}
+
+  /* 右侧表单 */
+  .main{flex:1;display:flex;flex-direction:column;padding:26px 42px 22px}
+  .bar{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+  .bar span{font-size:12px;color:#9aa4b2}
+  .intro{margin-top:26px}
+  .intro h2{font-size:22px;letter-spacing:-.4px}
+  .intro p{font-size:12.5px;color:#8a94a4;margin-top:7px;line-height:1.7}
+  .tabs{display:flex;gap:26px;margin-top:22px;border-bottom:1px solid var(--line)}  .tab{
+    padding:0 0 10px;font-size:15px;font-weight:700;color:#8b95a5;cursor:pointer;
+    border-bottom:2px solid transparent;background:none;border-top:0;border-left:0;border-right:0;
+  }
+  .tab.on{color:var(--ink);border-bottom-color:var(--g)}
+  form{margin-top:20px;display:none}
+  form.on{display:block}
+  .field{margin-bottom:13px}
+  .field label{display:block;font-size:12px;color:var(--dim);margin-bottom:6px}
+  .field input{
+    width:100%;height:38px;border:1px solid var(--line);border-radius:9px;padding:0 12px;
+    font-size:13.5px;color:var(--ink);background:#fff;outline:none;
+  }
+  .field input:focus{border-color:var(--g);box-shadow:0 0 0 3px rgba(22,179,100,.12)}
+  .row{display:flex;gap:9px}
+  .row input{flex:1}
+  .code-btn{
+    flex:none;width:104px;height:38px;border-radius:9px;border:1px solid #cfe6db;background:#eefaf3;
+    color:#127a4c;font-size:12.5px;font-weight:700;cursor:pointer
+  }
+  .code-btn:disabled{opacity:.55;cursor:default}
+  .submit{
+    width:100%;height:42px;border:0;border-radius:10px;margin-top:8px;cursor:pointer;
+    background:linear-gradient(135deg,#0f9d58,#16b364);color:#fff;font-size:14.5px;font-weight:700;
+    box-shadow:0 8px 20px rgba(16,140,86,.24)
+  }
+  .submit:disabled{opacity:.6;cursor:default}
+  .tip{font-size:12px;color:#9aa4b2;margin-top:12px;line-height:1.6}
+  .msg{min-height:18px;font-size:12.5px;margin-top:10px}
+  .msg.err{color:#d92d20}
+  .msg.ok{color:#127a4c}
+  .links{display:flex;justify-content:space-between;margin-top:14px;font-size:12px}
+  .links a{color:#5b6577;text-decoration:none;cursor:pointer}
+  .links a:hover{color:var(--g)}
+  .req{font-size:11.5px;color:#b54708;background:#fffaeb;border:1px solid #fedf89;
+    border-radius:8px;padding:8px 10px;margin-top:12px;line-height:1.6}
+  .spacer{flex:1}
+  .foot-note{font-size:11.5px;color:#a2acba;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="logo"><img src="assets/app.png" alt=""></div>
+    <h1>ChatSeek</h1>
+    <p>微信 / QQ 聊天附件的<br>本地检索工具</p>
+    <ul>
+      <li><i>●</i><span>登录后即可检索本机文档、图片与视频</span></li>
+      <li><i>●</i><span>文件与聊天内容始终留在本机</span></li>
+      <li><i>●</i><span>账号用于使用统计与问题反馈</span></li>
+    </ul>
+    <div class="foot">v2.0.0 · Windows 桌面端</div>
+  </aside>
+
+  <main class="main">
+    <div class="bar"><span id="apiState">正在连接账号服务…</span></div>
+
+    <div class="intro">
+      <h2>登录后开始检索</h2>
+      <p>本工具需要注册登录后才能使用；索引与原始文件始终留在本机。</p>
+    </div>
+
+    <div class="tabs">
+      <button class="tab on" data-tab="login" id="tabLogin">登录</button>
+      <button class="tab" data-tab="register" id="tabReg">注册</button>
+    </div>
+
+    <!-- 登录 -->
+    <form id="formLogin" class="on">
+      <div class="field">
+        <label>账号</label>
+        <input id="loginAccount" placeholder="邮箱或用户名" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input id="loginPassword" type="password" placeholder="登录密码" autocomplete="current-password">
+      </div>
+      <button class="submit" id="loginBtn" type="submit">登录并开始使用</button>
+      <div class="msg" id="loginMsg"></div>
+      <div class="req">本工具需要注册登录后使用：账号用于使用统计与反馈回复，不上传文件名、搜索词、聊天内容或原始文件。</div>
+    </form>
+
+    <!-- 注册 -->
+    <form id="formRegister">
+      <div class="field">
+        <label>邮箱</label>
+        <input id="regEmail" placeholder="用于接收验证码" autocomplete="email" spellcheck="false">
+      </div>
+      <div class="field">
+        <label>验证码</label>
+        <div class="row">
+          <input id="regCode" placeholder="6 位验证码" maxlength="6" inputmode="numeric">
+          <button class="code-btn" id="sendCodeBtn" type="button">发送验证码</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>用户名</label>
+        <input id="regUser" placeholder="2–20 位，登录时也能用" autocomplete="username" spellcheck="false">
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input id="regPassword" type="password" placeholder="至少 6 位" autocomplete="new-password">
+      </div>
+      <button class="submit" id="regBtn" type="submit">注册并登录</button>
+      <div class="msg" id="regMsg"></div>
+    </form>
+
+    <div class="spacer"></div>
+    <div class="foot-note">
+      登录信息经加密后保存在本机，仅用于识别账号；离线时无法登录，请先连接网络。
+    </div>
+  </main>
+</div>
+
+<script>
+const cloud = window.wxs && window.wxs.cloud
+const gate = window.wxs && window.wxs.auth
+const $ = (id) => document.getElementById(id)
+let busy = false
+
+function setTab(name){
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name))
+  $('formLogin').classList.toggle('on', name === 'login')
+  $('formRegister').classList.toggle('on', name === 'register')
+}
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setTab(t.dataset.tab)))
+
+function msg(el, text, kind){
+  el.textContent = text || ''
+  el.className = 'msg' + (kind ? ' ' + kind : '')
+}
+
+async function boot(){
+  if (!cloud) { $('apiState').textContent = '账号模块不可用'; return }
+  try {
+    const st = await cloud.status()
+    $('apiState').textContent = st && st.apiBase ? '账号服务已连接' : '账号服务未配置'
+    if (st && st.loggedIn) gate.done()
+  } catch (e) {
+    $('apiState').textContent = '账号服务不可用'
+  }
+}
+boot()
+
+$('formLogin').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (busy) return
+  const account = $('loginAccount').value.trim()
+  const password = $('loginPassword').value
+  if (!account || !password) { msg($('loginMsg'), '请填写账号和密码', 'err'); return }
+  busy = true; $('loginBtn').disabled = true; msg($('loginMsg'), '正在登录…')
+  try {
+    const r = await cloud.login({ account, password })
+    if (!r || r.ok === false) throw new Error((r && r.message) || '登录失败')
+    msg($('loginMsg'), '登录成功，正在打开索引…', 'ok')
+    setTimeout(() => gate.done(), 320)
+  } catch (err) {
+    msg($('loginMsg'), err.message || '登录失败，请稍后再试', 'err')
+  } finally {
+    busy = false; $('loginBtn').disabled = false
+  }
+})
+
+let cd = 0, timer = null
+$('sendCodeBtn').addEventListener('click', async () => {
+  const email = $('regEmail').value.trim()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { msg($('regMsg'), '请先填写正确的邮箱', 'err'); return }
+  if (cd > 0) return
+  msg($('regMsg'), '正在发送验证码…')
+  try {
+    const r = await cloud.sendCode({ purpose: 'register', email })
+    if (!r || r.ok === false) throw new Error((r && r.message) || '发送失败')
+    msg($('regMsg'), '验证码已发送，请查收邮件', 'ok')
+    cd = 60
+    $('sendCodeBtn').disabled = true
+    $('sendCodeBtn').textContent = cd + 's'
+    timer = setInterval(() => {
+      cd -= 1
+      $('sendCodeBtn').textContent = cd > 0 ? cd + 's' : '发送验证码'
+      if (cd <= 0) { clearInterval(timer); $('sendCodeBtn').disabled = false }
+    }, 1000)
+  } catch (err) {
+    msg($('regMsg'), err.message || '验证码发送失败', 'err')
+  }
+})
+
+$('formRegister').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (busy) return
+  const payload = {
+    email: $('regEmail').value.trim(),
+    code: $('regCode').value.trim(),
+    username: $('regUser').value.trim(),
+    password: $('regPassword').value,
+  }
+  if (!payload.email || !payload.code || !payload.username || !payload.password) {
+    msg($('regMsg'), '请把注册信息填完整', 'err'); return
+  }
+  if (payload.password.length < 6) { msg($('regMsg'), '密码至少 6 位', 'err'); return }
+  busy = true; $('regBtn').disabled = true; msg($('regMsg'), '正在注册…')
+  try {
+    const r = await cloud.register(payload)
+    if (!r || r.ok === false) throw new Error((r && r.message) || '注册失败')
+    msg($('regMsg'), '注册成功，正在打开索引…', 'ok')
+    setTimeout(() => gate.done(), 320)
+  } catch (err) {
+    msg($('regMsg'), err.message || '注册失败，请稍后再试', 'err')
+  } finally {
+    busy = false; $('regBtn').disabled = false
+  }
+})
+</script>
+</body>
+</html>

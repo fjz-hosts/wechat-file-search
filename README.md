@@ -1,94 +1,98 @@
-# WeSeek
+# ChatSeek
 
-WeSeek（微信 + Seek）：纯本地、只读的微信附件检索工具。自动发现本机微信数据目录，把聊天里收到的
-文档、图片、视频建成索引，支持中文全文检索、重复文件识别与批量导出。
+ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支持 **微信** 与 **QQ**，自动发现本机数据目录，把聊天里收到的文档、图片、视频、语音建成索引，支持中文全文检索、重复文件识别、批量导出与清理。
 
 - Windows 桌面端（Electron 壳 + 本机 Python 服务），双击即用
-- 后端只依赖 Python 标准库，PDF 正文用 PyMuPDF（缺失自动跳过）
-- 所有数据留在本机，不上传文件、不上传聊天库
-- 安装包发布在 GitHub Releases，客户端经国内镜像自动检测更新
+- 左侧一键切换「微信 / QQ」，两个平台各自独立的目录、索引、统计与重复文件视图
+- 所有数据留在本机：不上传文件、索引、搜索词或聊天内容
+- 安装包发布在 GitHub Releases，客户端经国内镜像自动检测更新；更新全程静默，只沿用上次安装位置
+- 应用内可查看从 v1.0.0 到当前版本的全部更新日志
 
-## 一期能力
+> 更名前叫 **WeSeek**（只支持微信）。2.0.0 起支持 QQ，因此更名为 ChatSeek；旧版索引与设置会自动迁移。
 
-| 能力 | 说明 |
-| --- | --- |
-| 数据目录 | 手动添加 → 微信配置 → 文档目录 → 各盘符，四级探测，支持多账号、多盘符 |
-| 扫描入库 | 路径、文件名、类型、大小、修改时间、来源账号、归档年月 |
-| 中文检索 | 文件名 + 文档正文（docx / pptx / xlsx / pdf / txt / md / html / py），单字 + 二元组切分写入 FTS5 |
-| 筛选排序 | 按类型、时间段筛选；按相关度、时间、大小排序 |
-| 重复识别 | 大小 + 前 1MB 的 MD5，显示可释放空间 |
-| 文件操作 | 打开、资源管理器定位、复制路径、批量导出到指定文件夹 |
-| 界面 | 单页原生 HTML/JS，全中文，卡片式结果，扫描进度可见 |
+## 能力总览
 
-## 二期能力（v1.1）
+| 能力 | 微信 | QQ | 说明 |
+| --- | --- | --- | --- |
+| 自动探测数据目录 | ✅ | ✅ | 微信：xwechat_files / WeChat Files；QQ：Documents\Tencent Files |
+| 多账号 / 多目录 | ✅ | ✅ | 可手动添加多个根目录 |
+| 扫描入库 | ✅ | ✅ | 路径、文件名、类型、大小、时间、账号、归档年月 |
+| 中文全文检索 | ✅ | ✅ | 文件名 + 文档正文；单字 + 二元组写入 FTS5 |
+| 图片预览 | ✅ 解密后 | ✅ 直接读 | 微信 .dat 需密钥；QQ 图片是普通 jpg/png |
+| 图片 OCR | ✅ | ✅ | Windows 本地 OCR，中英文离线识别，结果可检索 |
+| 视频封面 | ✅ | ✅ | QQ 优先用同目录 Thumb 封面，微信用系统缩略图 / ffmpeg |
+| 语音文件索引 | — | ✅ | QQ 的 Ptt/amr 可索引、可定位；微信语音在加密聊天库中，暂不落地 |
+| 重复文件 | ✅ | ✅ | 大小 + 前 1MB 指纹，可逐字节 SHA-256 复核 |
+| 批量导出 | ✅ | ✅ | 导出到指定文件夹，不移动原文件 |
+| 清理维护 | ✅ | ✅ | 重复文件 / 零字节 / 陈旧大文件 / 缓存，删除走回收站 |
+| 聊天记录只读 | ✅ | ✅ | 微信通过内置组件读取；QQ 需先在本机提取一次密钥，之后可离线看历史 |
+| 自动更新 | ✅ | ✅ | 静默下载、环形进度、完成后只弹一次对话框 |
 
-| 能力 | 状态 | 说明 |
-| --- | --- | --- |
-| 图片解密 | 已实现 | 支持微信 4.x V2 / V1 / 旧版单字节 XOR 三种 .dat；4.x 密钥由聊天组件从账号配置确定性派生，不需要先看图片；wxgf 动画容器在有 ffmpeg 时自动转码，也可手动填 32 位十六进制密钥 |
-| 图片 OCR | 已实现 | 走 Windows 系统 OCR（winrt），中英文离线识别，识别文字并入全文索引，可搜图片里的字 |
-| 图片预览 | 已实现 | 结果列表缩略图、详情大图（`/api/media/orig`），只在本地内存与临时目录流转 |
-| 视频封面 | 已实现 | 优先用 ffmpeg（若本机有），没有则用 Windows 自带缩略图接口，**不需要用户另外安装任何程序** |
-| 语音转写 | 未开放 | 本机附件库没有音频文件（微信语音在聊天库里，需要先解密聊天库）；接入离线 ASR 需另装模型，暂不打包 |
-| 聊天记录检索 | 已实现（只读） | 通过随包内置的聊天组件读取本机聊天库，需要微信正在登录运行；公众号聚合入口暂不在这里展示消息，其他单聊/群聊正常 |
+### QQ 的目录覆盖
 
-设置页「图片与视频」面板可查看密钥状态、提取密钥、开关 OCR、手动开始识别；
-扫描完成后会自动跑一次识别。聊天记录页会显示昵称、时间、文本与图片/视频/文件等消息类型，
-原始文件、聊天内容都只在本机读取，不上传。
+- **QQ NT（9.9+）**：`nt_qq\nt_data\Pic`（图片）、`Ptt`（语音）、`Video`（视频 + Thumb 封面）、`File`（文档/压缩包）、`dataline`，以及账号根目录 `FileRecv`
+- **旧版 QQ**：`Image\C2C`、`Image\Group2`、`FileRecv`、`Video`、`Audio`
+- 自动跳过 Emoji、头像、日志、缓存、缩略图临时目录，避免把同一张图重复入库
 
-## 数据后台（可选）
+### QQ 聊天记录怎么开
 
-`server/` 是独立的 Node.js 20 + Express + Postgres 服务，提供账号、反馈与匿名使用统计，
-管理面板在 `/admin/`。**不部署也不影响本地功能**：`desktop/electron/src/api-config.js`
-的 `API_BASE` 留空时客户端完全离线，账号与反馈入口会显示「未配置」。
+1. 打开 ChatSeek →「设置 → QQ 聊天记录」，点「自动提取」；
+2. 软件会关闭并重新打开 QQ，用内置的 `QQBackup/qq-win-db-key` 脚本读取本机 16 位密钥；如果弹出 QQ 登录窗口，请先扫码或输入密码；
+3. 取到密钥后会自动保存并重新打开 QQ，去「聊天记录」页即可看单聊/群聊；
+4. 也可以手动粘贴外部工具提取的密钥。QQ 关闭后可看已解密的历史，新消息需要 QQ 运行后点「重新读取」。
 
-```powershell
-cd server
-Copy-Item .env.example .env    # 填 DATABASE_URL / JWT_SECRET / ADMIN_*
-npm install
-npm start                      # http://127.0.0.1:8000/admin/
-```
+> 内置脚本来自 `QQBackup/qq-win-db-key`，按“非商用开源协议”原样分发，许可证与作者信息在 `app/tools/qqkey/`；仅限个人非商业使用，商用或对外分发前请先取得原作者书面许可。ChatSeek 只读解密到临时目录，不修改 QQ 数据库；密钥只存本机 `config.json`，不上传。QQ 大版本升级后旧密钥可能失效，需要重新提取。
 
-部署到 Trae 站点（Supabase 免费 Postgres）：
+## 更新行为（v2.0.0 起）
 
-```powershell
-# 第一次必须在 Trae 终端里跑一次鉴权
-powershell -ExecutionPolicy Bypass -File scripts\deploy-backend.ps1 -AuthCheck
+这是本次改动的重点，目标是「用户完全不用管安装向导」：
 
-# 建站 + 部署 + 健康检查，成功后把 baseUrl 写回 deploy.config.json
-powershell -ExecutionPolicy Bypass -File scripts\deploy-backend.ps1 -SiteName "WeSeek · 数据后台"
-```
+1. 每次启动软件 2 秒后静默检查，之后每 4 小时一次；没有新版本**不弹任何窗口**；
+2. 有新版本时在后台自动下载，应用右下角显示**小圆环 + 百分比 + 已下载大小**，Windows 任务栏同步显示进度；
+3. 下载完成后只弹**一次**对话框：「立即重启并完成更新 / 稍后」；
+4. 点「立即重启」或下次退出程序时，安装器以 `/S --updated --force-run` 静默运行：
+   - 不再出现「下一步」「选择安装目录」「创建快捷方式」等任何向导页；
+   - 自动沿用上次安装目录、快捷方式与安装范围；
+   - 安装完自动启动新版本；
+5. 本地索引、设置、登录状态都在 `%APPDATA%\ChatSeek\data`，更新不会丢。
 
-部署完成后把 `deploy.config.json` 的 `baseUrl` 填进 `desktop/electron/src/api-config.js`
-的 `API_BASE`，重新打包客户端即可启用登录/反馈/统计。当前站点：
-`https://37nvewto5of46tzkij0.traesite.cn`（管理面板 `/admin/`）。
+> 首次安装仍然允许选择安装目录；只有「更新」是完全静默的。
 
-隐私边界：统计只上报事件名、类型、成功失败、耗时、版本与系统；**不上传文件名、搜索词、
-文件路径、聊天内容或原始文件**。用户可在设置页随时关闭统计。
+## 更新日志
 
-## 更新行为
-
-- 启动后静默检查更新，**没有新版本不弹任何窗口**；
-- 发现新版本自动后台下载，下载完成后提示「立即重启安装 / 稍后」；
-- 退出时静默覆盖安装，不弹安装向导；
-- 更新源顺序：`gh-proxy.com` → `hk.gh-proxy.com` → `gh.monlor.com` → GitHub 直连。
+- 应用内：左侧底部「更新日志」或「设置 → 关于 → 更新日志」
+- 仓库：[CHANGELOG.md](CHANGELOG.md)（从 v1.0.0 到当前版本）
+- 升级后首次启动会自动弹出「本次更新内容」
 
 ## 目录结构
 
 ```
 app/                 后端（http.server + sqlite3）
-  detect.py          微信目录探测（4.x / 3.x）
-  scanner.py         扫描入库（后台线程、可取消）
+  platforms.py       平台定义（微信 / QQ）
+  detect.py          微信目录探测 + 平台分发
+  qq.py              QQ NT / 旧版 QQ 目录探测与附件枚举
+  scanner.py         扫描入库（后台线程、可取消、按平台隔离）
   text.py            正文抽取 + 中文单字/二元组切分
-  db.py              SQLite 索引与 FTS5 检索
+  db.py              SQLite 索引与 FTS5 检索（platform 字段隔离）
+  enrich.py          图片缩略图 / OCR / 视频封面（自动区分微信与 QQ）
+  chat.py            聊天记录统一入口（微信 / QQ 分派）
+  chat_source.py     微信聊天记录只读适配
+  qq_chat.py         QQ 聊天记录只读适配（会话 / 消息 / 状态）
+  qq_crypto.py       QQ NT SQLCipher 页解密与 WAL 回放
+  qq_proto.py        QQ 消息 protobuf 最小解码
+  qq_keyextract.py   调用内置 QQBackup 脚本提取本机密钥
+  tools/qqkey/       内置 QQBackup 脚本、LICENSE 与来源说明
+  changelog.json     应用内更新日志数据
   server.py          本地 HTTP API（只绑 127.0.0.1）
   static/            单页前端
 desktop/
   launcher.py        PyInstaller 入口
   electron/          Electron 壳（窗口 / 后端拉起 / 自动更新 / 账号反馈）
+    build/installer.nsh  更新时强制静默、清理旧版快捷方式
   build.ps1          打包
   release.ps1        一键发版（自动升版本 + 提交 + 发布 + 校验镜像）
 server/              可选数据后台（账号 / 反馈 / 匿名统计 / 管理面板）
-deploy.config.json   数据后台部署配置
+docs/                开发与更新记录
 brand/               应用图标
 ```
 
@@ -113,33 +117,41 @@ powershell -ExecutionPolicy Bypass -File desktop\build.ps1
 powershell -ExecutionPolicy Bypass -File desktop\release.ps1
 
 # 指定版本
-powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 1.0.3
+powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 ```
 
 发布依赖 GitHub CLI：`winget install GitHub.cli`，然后 `gh auth login`。
 
-## 自动更新
+> 发版前必须先在 `app/changelog.json` 与 `CHANGELOG.md` 写入新版本的更新内容，`release.ps1` 会校验，缺了会直接停止。
+
+## 自动更新源
 
 - 安装包与 `latest.yml` 放在 GitHub Releases；
-- 客户端 `desktop/electron/src/updater.js` 按顺序尝试
-  `gh-proxy.com` → `hk.gh-proxy.com` → `gh.monlor.com` → GitHub 直连，
-  任何一个可用即可完成检查与下载（`latest.yml` 使用相对文件名，换镜像不影响下载）；
-- 启动 5 秒后静默检查一次，之后每 4 小时一次；下载完提示重启安装；
+- 客户端按 `gh-proxy.com` → `hk.gh-proxy.com` → `gh.monlor.com` → GitHub 直连 依次尝试；
+- `latest.yml` 使用相对文件名，切换镜像不影响下载；
 - 私有仓库无法匿名更新，请保持仓库公开。
 
 ## 隐私边界
 
-- 只读访问微信目录，不修改、不移动、不删除任何原始文件；
+- 只读访问微信 / QQ 目录，不修改、不移动、不删除任何原始文件；
 - 默认不上传任何本地内容。联网只发生在「检查更新」，以及可选的数据后台（账号/反馈/匿名统计）；
-  未配置数据后台时客户端完全离线；
-- 索引与缓存放在程序目录 `data/`（不可写时放 `%LOCALAPPDATA%\WeSeek\data`），删掉后
-  重建即可，不影响微信里的原始数据；
-- 不上传原始文件、聊天库；聊天库解密只在内存/临时目录进行，不注入、不修改微信进程。
+- 索引与缓存默认放程序目录 `data/`，安装版放 `%APPDATA%\ChatSeek\data`；删掉后重建即可；
+- 不上传原始文件、聊天库；微信图片解密只在内存/临时目录进行，不注入、不修改微信进程。
+- QQ 聊天密钥只存本机 `%APPDATA%\ChatSeek\data\config.json`，解密产物只写 `%TEMP%\ChatSeekQQ`；不修改 QQ 数据库，不上传密钥。
 
 ## 已知限制
 
-- 图片解密依赖微信 4.x 账号配置里的密钥；wxgf 动画容器需要 ffmpeg 才能转成静态图，没有 ffmpeg 时会标记为「暂不支持」；
-- 聊天记录依赖随包内置的聊天组件和正在运行的微信；公众号聚合入口暂不展示消息，微信大版本升级后组件可能需要更新；
-- 视频一期只索引文件名、大小、时间，封面可预览，不做抽帧与转写；
+- **QQ 聊天记录需要密钥与运行条件**：首次要在本机提取一次 16 位密钥，提取时 QQ 必须已登录并保持运行且会短暂重启 QQ；QQ 大版本升级后旧密钥可能失效。QQ 关闭或未登录时只能看已解密的历史，新消息需要 QQ 运行后重新读取。
+- 微信图片解密依赖微信 4.x 账号配置里的密钥；wxgf 动画容器在 v1.4.3 起改为进程内 PyAV 解码；
+- 微信聊天记录依赖随包内置的聊天组件和正在运行的微信；微信大版本升级后组件可能需要更新；
 - 大于 40MB 的文档跳过正文抽取，大于 200MB 的文件只索引元数据；
-- 微信 3.x 的 `FileStorage` 目录结构已兼容，但本机只在 4.x 上实测。
+- 微信 3.x 的 `FileStorage` 结构已兼容，但本机主要在 4.x 上实测。
+
+## 开发文档
+
+每次功能更新都要同步沉淀：
+
+1. `CHANGELOG.md` + `app/changelog.json`：用户可见的更新内容；
+2. `docs/开发与更新记录.md`：本次改了什么、为什么、涉及文件、验证方式、遗留问题。
+
+这样下次继续更新或重开对话，可以直接从这两个文件恢复上下文。

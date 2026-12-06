@@ -1,8 +1,8 @@
 {
   "siteId": "37nvewto5of46tzkij0",
-  "siteName": "WeSeek · 数据后台",
+  "siteName": "ChatSeek · 数据后台",
   "accessPolicy": "public",
-  "siteDescription": "WeSeek 账号 / 反馈 / 使用统计服务与管理员数据后台，入口 server/src/index.js，部署类型 function-web",
+  "siteDescription": "ChatSeek 账号 / 反馈 / 使用统计服务与管理员数据后台，入口 server/src/index.js，部署类型 function-web",
   "baseUrl": "https://37nvewto5of46tzkij0.traesite.cn",
   "serverDir": "server",
   "envFile": "server/.env",
@@ -18,7 +18,7 @@
   },
   "env": {
     "NODE_ENV": "production",
-    "APP_NAME": "WeSeek",
+    "APP_NAME": "ChatSeek",
     "AUTO_MIGRATE": "true",
     "JWT_DAYS": "30",
     "EVENT_RETENTION_DAYS": "180"

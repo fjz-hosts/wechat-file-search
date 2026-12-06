@@ -1,10 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 
-datas = [("app/static", "app/static")]
+datas = [("app/static", "app/static"), ("app/changelog.json", "app"),
+         ("app/tools/qqkey", "app/tools/qqkey")]
 binaries = []
 hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
-                 "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client"]
+                 "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client",
+                 "av"]
 for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",
             "winrt.windows.storage", "winrt.windows.storage.streams",
             "winrt.windows.foundation", "winrt.windows.globalization"):
@@ -48,7 +50,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="WeSeek",
+    name="ChatSeek",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -69,5 +71,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name="WeSeek",
+    name="ChatSeek",
 )

@@ -1,5 +1,5 @@
 /**
- * 自动更新：启动 5 秒后检查一次，之后每 4 小时一次；发现新版自动下载，
+ * 自动更新：每次启动 2 秒后检查一次，之后每 4 小时一次；发现新版自动下载，
  * 下载完提示「立即重启安装」。
  *
  * 安装包托管在 GitHub Releases，国内直连不稳定，因此按顺序尝试多个
@@ -11,7 +11,7 @@ const { app, dialog } = require('electron')
 const { autoUpdater } = require('electron-updater')
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
-const STARTUP_DELAY_MS = 5000
+const STARTUP_DELAY_MS = 2000
 
 const REPO = 'fjz-hosts/wechat-file-search'
 const GH = `https://github.com/${REPO}/releases/latest/download/`
@@ -29,7 +29,16 @@ class UpdateManager {
     this.manual = false
     this.feedIndex = 0
     this.switching = false
-    this.state = { status: 'idle', version: null, percent: 0, message: '', at: null }
+    this.prompted = false
+    this.state = {
+      status: 'idle',
+      version: null,
+      percent: 0,
+      transferred: 0,
+      total: 0,
+      message: '',
+      at: null,
+    }
   }
 
   snapshot() {
@@ -47,8 +56,14 @@ class UpdateManager {
 
   init() {
     autoUpdater.autoDownload = true
-    // 有新版自动下载，下载完成后提示重启；退出程序时也会自动安装
+    // 有新版自动下载，下载完成后提示重启；退出程序时也会静默安装
     autoUpdater.autoInstallOnAppQuit = true
+    // 安装完成后自动启动新版本（静默安装不会留下向导）
+    try {
+      autoUpdater.autoRunAppAfterInstall = true
+    } catch {
+      /* 旧版本 electron-updater 没有这个开关 */
+    }
     autoUpdater.allowPrerelease = false
     autoUpdater.disableWebInstaller = true
     // 镜像对分段下载支持不稳定，统一走单连接整包下载
@@ -67,20 +82,11 @@ class UpdateManager {
 
     autoUpdater.on('update-available', (info) => {
       const version = info?.version || ''
-      this.setState({ status: 'available', version, percent: 0, message: `发现新版本 v${version}` })
+      this.prompted = false
+      this.setState({ status: 'available', version, percent: 0, transferred: 0, total: 0, message: `发现新版本 v${version}` })
       this._progress(0.01)
       this._lastLoggedPercent = -10
-      if (this.manual) {
-        this.manual = false
-        this._dialog({
-          type: 'info',
-          title: '发现新版本',
-          message: `发现新版本 v${version}，正在后台下载`,
-          detail: '下载过程会显示在任务栏图标上；期间可以照常使用，完成后会提示重启安装。',
-          buttons: ['好，后台下载'],
-          noLink: true,
-        })
-      }
+      this.deps.log(`[更新] 发现新版本 v${version}，开始后台下载（无弹窗）`)
     })
 
     autoUpdater.on('update-not-available', () => {
@@ -93,9 +99,14 @@ class UpdateManager {
     autoUpdater.on('download-progress', (progress) => {
       const pct = Math.max(0, Math.min(100, Math.round(progress?.percent || 0)))
       const mb = ((progress?.transferred || 0) / 1048576).toFixed(1)
-      this.setState({ status: 'downloading', percent: pct, message: `正在下载 ${pct}%` })
+      this.setState({
+        status: 'downloading',
+        percent: pct,
+        transferred: Number(progress?.transferred) || 0,
+        total: Number(progress?.total) || 0,
+        message: `正在下载 ${pct}%`,
+      })
       this._progress(Math.max(0.01, pct / 100))
-      this._title(`WeSeek · 正在下载更新 ${pct}%`)
       if (this._lastLoggedPercent === undefined || pct - this._lastLoggedPercent >= 10) {
         this._lastLoggedPercent = pct
         this.deps.log(`[更新] 下载进度 ${pct}%（${mb} MB）`)
@@ -111,6 +122,7 @@ class UpdateManager {
         percent: 100,
         message: `新版本 v${info?.version || ''} 已下载，重启后生效`,
       })
+      // 整个更新过程只在这里弹一次对话框
       this._promptInstall(info)
     })
 
@@ -142,42 +154,27 @@ class UpdateManager {
     this.manual = manual
     if (!app.isPackaged) {
       this.manual = false
-      if (manual) {
-        this._dialog({
-          type: 'info',
-          title: '检查更新',
-          message: '开发模式下不检查更新',
-          detail: '安装后的正式版本会在每次启动时自动检查。',
-          buttons: ['好'],
-          noLink: true,
-        })
-      }
-      return
+      return { ok: false, message: '开发模式下不检查更新' }
     }
-    if (this.state.status === 'downloading') {
+    if (this.state.status === 'downloading' || this.state.status === 'available') {
       this.manual = false
-      if (manual) {
-        this._dialog({
-          type: 'info',
-          title: '正在下载更新',
-          message: `新版本 v${this.state.version || ''} 正在下载：${this.state.percent}%`,
-          detail: '下载会显示在任务栏图标上，完成后会提示重启安装。',
-          buttons: ['好'],
-          noLink: true,
-        })
+      return {
+        ok: true,
+        status: 'downloading',
+        message: `正在后台下载${this.state.version ? ` v${this.state.version}` : '更新'}：${this.state.percent || 0}%`,
       }
-      return
     }
     if (this.state.status === 'downloaded') {
       this.manual = false
-      if (manual) this._promptInstall({ version: this.state.version })
-      return
+      return { ok: true, status: 'downloaded', message: '更新已下载完成，等待重启安装' }
     }
     try {
       this.setState({ status: 'checking', message: '正在检查更新…' })
       await this._checkWithFallback(0)
+      return { ok: true, status: this.state.status, message: this.state.message }
     } catch (error) {
       this.deps.log(`[更新] checkForUpdates 失败：${error?.message || error}`)
+      return { ok: false, message: `检查更新失败：${error?.message || error}` }
     }
   }
 
@@ -223,11 +220,17 @@ class UpdateManager {
   }
 
   install() {
+    if (this._installing) return
+    this._installing = true
     try {
       this.deps.beforeInstall()
     } catch {
       /* 清理失败也继续安装 */
     }
+    // 关键：isSilent=true + isForceRunAfter=true。
+    // electron-updater 会以 `/S --updated --force-run` 调起 NSIS，
+    // 沿用上次安装目录与设置，不显示任何安装向导。
+    this.deps.log('[更新] 静默安装并重启（/S --updated --force-run）')
     setImmediate(() => autoUpdater.quitAndInstall(true, true))
   }
 
@@ -237,22 +240,30 @@ class UpdateManager {
   }
 
   _promptInstall(info) {
+    // 整个下载周期只弹一次：用户点「稍后」后不再重复打扰，
+    // 下次退出程序时由 autoInstallOnAppQuit 静默安装。
+    if (this.prompted) return
+    this.prompted = true
     const version = info?.version || this.state.version || ''
     const options = {
       type: 'info',
-      title: '发现新版本',
-      message: `WeSeek v${version} 已下载完成`,
-      detail: '重启程序即可完成更新，本地索引与设置不会丢失。选择「稍后」会在下次退出时自动安装。',
-      buttons: ['立即重启安装', '稍后'],
+      title: '更新已下载完成',
+      message: `ChatSeek v${version} 已准备好`,
+      detail:
+        '整个更新已在后台完成，现在只差重启这一步。\n本地索引、设置与登录状态都不会丢失。\n\n' +
+        '选择「稍后」也不会再打扰你：下次退出程序时会静默安装，下次打开就是新版本。',
+      buttons: ['立即重启并完成更新', '稍后'],
       defaultId: 0,
       cancelId: 1,
       noLink: true,
     }
     const win = this.deps.getWindow()
     const show = win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
-    show.then((result) => {
-      if (result.response === 0) this.install()
-    }).catch(() => {})
+    show
+      .then((result) => {
+        if (result.response === 0) this.install()
+      })
+      .catch(() => {})
   }
 
   _dialog(options) {

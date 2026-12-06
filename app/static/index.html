@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>WeSeek</title>
+<title>ChatSeek</title>
 <link rel="stylesheet" href="/app.css" />
 <script>
 window.addEventListener('error', (e) => { document.title = 'ERR: ' + e.message + ' @' + e.filename + ':' + e.lineno })
@@ -37,12 +37,17 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-mark">
-        <svg viewBox="0 0 40 40"><path d="M12 27.5c-3.6 0-6.5-2.6-6.5-5.8 0-3 2.5-5.5 5.7-5.8.8-4 4.4-7 8.9-7 4 0 7.4 2.3 8.6 5.6.6-.1 1.2-.2 1.8-.2 3.6 0 6.5 2.6 6.5 5.8S34 26 30.5 26H28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M14 28.5v6l6-3.5 6 3.5v-6" fill="currentColor" opacity=".18"/><path d="M14 28.5v6l6-3.5 6 3.5v-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>
+        <svg viewBox="0 0 40 40"><path d="M6.5 13.6c0-3.4 3.2-6.1 7.1-6.1h4.8c3.9 0 7.1 2.7 7.1 6.1s-3.2 6.1-7.1 6.1h-1.5l-4.4 3.1v-3.4c-3.5-.4-6-2.9-6-5.8z" fill="currentColor" opacity=".95"/><path d="M20.5 20.8c0-3 2.9-5.5 6.4-5.5h5.6c3.6 0 6.5 2.5 6.5 5.5s-2.9 5.5-6.5 5.5h-1.2L27 29v-3.1c-3.7-.3-6.5-2.6-6.5-5.1z" fill="currentColor" opacity=".55"/><circle cx="27.2" cy="27.6" r="3.1" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m29.5 29.9 2.8 2.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       </div>
       <div class="brand-text">
-        <strong>WeSeek</strong>
-        <span>本地只读 · 数据留在本机</span>
+        <strong>ChatSeek</strong>
+        <span>微信 · QQ 本地只读</span>
       </div>
+    </div>
+
+    <div class="platform-switch" id="platformSwitch" role="tablist" aria-label="切换平台">
+      <button type="button" data-platform="wechat" class="active" role="tab"><i class="pf-dot wx"></i>微信</button>
+      <button type="button" data-platform="qq" role="tab"><i class="pf-dot qq"></i>QQ</button>
     </div>
 
     <nav class="nav">
@@ -60,8 +65,11 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     </div>
 
     <div class="side-foot">
-      <span id="versionText">v1.0.0</span>
-      <button class="link-btn" id="checkUpdateBtn">检查更新</button>
+      <span id="versionText">v2.0.0</span>
+      <span class="side-foot-links">
+        <button class="link-btn" id="changelogBtn">更新日志</button>
+        <button class="link-btn" id="checkUpdateBtn">检查更新</button>
+      </span>
     </div>
   </aside>
 
@@ -215,10 +223,11 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <div class="view-head compact">
         <div>
           <h1>聊天记录</h1>
-          <p class="sub" id="chatSub">只读本机聊天库，不上传、不改动微信数据</p>
+          <p class="sub" id="chatSub">只读本机聊天库，不上传、不改动微信 / QQ 数据</p>
         </div>
         <button class="btn ghost" id="chatReload"><svg><use href="#i-refresh"/></svg>重新连接</button>
       </div>
+      <div class="chat-notice" id="chatNotice" hidden></div>
       <div class="chat-layout">
         <aside class="chat-side">
           <input class="input" id="chatFilter" placeholder="筛选会话…" autocomplete="off">
@@ -245,8 +254,31 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <h2>数据目录</h2>
           <button class="btn primary sm" id="addRootBtn"><svg><use href="#i-folder"/></svg>添加目录</button>
         </div>
-        <p class="panel-desc">按「手动添加 → 微信配置 → 文档目录 → 各盘符」的顺序自动探测，可添加多个目录、多个账号。</p>
+        <p class="panel-desc" id="rootHelp">按「手动添加 → 微信配置 → 文档目录 → 各盘符」的顺序自动探测，可添加多个目录、多个账号。</p>
         <div class="settings-roots" id="settingsRoots"></div>
+      </div>
+
+      <div class="panel" id="qqChatPanel" hidden>
+        <div class="panel-head"><h2>QQ 聊天记录</h2><span class="tag muted-tag">只读</span></div>
+        <div class="setting-row">
+          <div>
+            <strong>数据库密钥</strong>
+            <p>用于解密本机 <code>nt_msg.db</code>。点「自动提取」会先关闭 QQ，再用内置脚本重新打开 QQ 读取口令；如果弹出 QQ 登录窗口，请先扫码或输入密码。密钥只存本机，不上传。</p>
+            <p class="hint-steps">也可以手动粘贴外部工具提取的 16 位密钥。内置脚本来自 QQBackup/qq-win-db-key，按非商用协议随包分发。</p>
+          </div>
+          <div class="inline-form">
+            <input class="text-input sm" id="qqKeyInput" maxlength="32" placeholder="16 位密钥" spellcheck="false" autocomplete="off" />
+            <button class="btn ghost sm" id="saveQQKeyBtn">保存</button>
+            <button class="btn primary sm" id="qqAutoKeyBtn">自动提取</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>重新读取聊天库</strong>
+            <p>QQ 运行时才会包含刚收到的新消息；关闭 QQ 可看已解密的历史。重新读取不会修改 QQ 数据库。</p>
+          </div>
+          <button class="btn ghost sm" id="reloadQQChatBtn">重新读取</button>
+        </div>
       </div>
 
       <div class="panel">
@@ -387,7 +419,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
 
       <div class="panel">
         <div class="panel-head"><h2>图片与视频</h2><span class="tag muted-tag" id="mediaBadge">—</span></div>
-        <div class="setting-row">
+        <div class="setting-row" id="wechatKeyRow1">
           <div>
             <strong>图片解密</strong>
             <p id="keyStatus">正在检查密钥…</p>
@@ -395,7 +427,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           </div>
           <button class="btn ghost sm" id="extractKeyBtn">提取密钥</button>
         </div>
-        <div class="setting-row">
+        <div class="setting-row" id="wechatKeyRow2">
           <div>
             <strong>手动填写密钥</strong>
             <p>若自动派生失败：在微信里点开任意聊天图片后再提取，或粘贴 32 位十六进制密钥</p>
@@ -447,13 +479,16 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>关于</h2><span class="muted" id="aboutVersion">v1.2.0</span></div>
+        <div class="panel-head"><h2>关于</h2><span class="muted" id="aboutVersion">v2.0.0</span></div>
         <div class="setting-row">
           <div>
-            <strong>WeSeek</strong>
-            <p>纯本地、只读；不上传任何文件、搜索词与聊天记录。</p>
+            <strong>ChatSeek · 微信 / QQ 聊天附件检索</strong>
+            <p>纯本地、只读；不上传任何文件、搜索词与聊天记录。支持微信与 QQ 双平台切换。</p>
           </div>
-          <button class="btn ghost sm" id="checkUpdateBtn2">检查更新</button>
+          <div class="inline-actions">
+            <button class="btn ghost sm" id="changelogBtn2">更新日志</button>
+            <button class="btn ghost sm" id="checkUpdateBtn2">检查更新</button>
+          </div>
         </div>
       </div>
     </section>
@@ -486,6 +521,35 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
 
 <div class="toasts" id="toasts"></div>
 <div class="overlay" id="overlay" hidden></div>
+
+<div class="update-float" id="updateFloat" hidden>
+  <div class="update-ring">
+    <svg viewBox="0 0 44 44" aria-hidden="true">
+      <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+      <circle class="ring-bar" id="updateRingBar" cx="22" cy="22" r="18"></circle>
+    </svg>
+    <span id="updatePct">0%</span>
+  </div>
+  <div class="update-copy">
+    <strong id="updateTitle">正在下载更新</strong>
+    <p id="updateSub">后台进行，可以继续使用</p>
+  </div>
+  <button class="icon-btn" id="updateHide" aria-label="收起"><svg><use href="#i-close"/></svg></button>
+</div>
+
+<div class="modal" id="changelogModal" hidden>
+  <div class="modal-backdrop" data-close-changelog></div>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="changelogTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="changelogTitle">更新日志</h2>
+        <p id="changelogSub">从第一个版本到现在的全部更新</p>
+      </div>
+      <button class="icon-btn" id="closeChangelog" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="changelog" id="changelogList"></div>
+  </div>
+</div>
 
 <script src="/app.js"></script>
 </body>

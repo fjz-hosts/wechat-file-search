@@ -1,4 +1,4 @@
-/* WeSeek · 单页前端（原生 JS，无依赖） */
+/* ChatSeek · 微信 / QQ 双平台前端（原生 JS，无依赖） */
 'use strict'
 
 const state = {
@@ -19,7 +19,9 @@ const state = {
   roots: [],
   settings: {},
   progress: null,
-  version: '1.0.0',
+  version: '2.0.0',
+  platform: 'wechat',
+  platforms: {},
   scanning: false,
   chatLoaded: false,
   chatSessions: [],
@@ -29,6 +31,11 @@ const state = {
   cloud: null,
   scanStartedAt: 0,
   scanMode: '',
+  update: { stage: 'idle', percent: 0 },
+  updateHidden: false,
+  changelog: null,
+  justUpdated: false,
+  previousVersion: '',
 }
 
 const $ = (sel, root = document) => root.querySelector(sel)
@@ -411,6 +418,79 @@ async function submitFeedback() {
 }
 
 /* ------------------------------------------------------------------ 路由 */
+function platformName(platform = state.platform) {
+  const meta = state.platforms[platform]
+  return (meta && meta.name) || (platform === 'qq' ? 'QQ' : '微信')
+}
+
+function renderPlatform() {
+  $$('#platformSwitch button').forEach((btn) => {
+    const active = btn.dataset.platform === state.platform
+    btn.classList.toggle('active', active)
+    btn.setAttribute('aria-selected', active ? 'true' : 'false')
+  })
+  const name = platformName()
+  const rootFoot = $('#statRootsFoot')
+  if (rootFoot) rootFoot.textContent = `个${name}数据根目录`
+  const rootHelp = $('#rootHelp')
+  if (rootHelp) {
+    rootHelp.textContent =
+      state.platform === 'qq'
+        ? '按「手动添加 → 文档目录 → 各盘符」自动探测 Tencent Files，可添加多个 QQ 数据目录、多个账号。'
+        : '按「手动添加 → 微信配置 → 文档目录 → 各盘符」的顺序自动探测，可添加多个目录、多个账号。'
+  }
+  const keyRows = [$('#wechatKeyRow1'), $('#wechatKeyRow2')]
+  keyRows.forEach((row) => {
+    if (row) row.hidden = state.platform === 'qq'
+  })
+  const qqPanel = $('#qqChatPanel')
+  if (qqPanel) qqPanel.hidden = state.platform !== 'qq'
+  const mediaDesc = $('#enrichStatus')
+  if (mediaDesc && state.platform === 'qq' && !mediaDesc.dataset.busy) {
+    mediaDesc.textContent = '生成 QQ 图片缩略图与 OCR 文字；QQ 图片无需解密'
+  }
+  const placeholder = $('#globalSearch')
+  if (placeholder) {
+    placeholder.placeholder =
+      state.platform === 'qq'
+        ? '搜索 QQ 文件名或文件正文，例如：实验报告、成绩单'
+        : '搜索文件名或文件正文，例如：座位表、闭环控制'
+  }
+}
+
+function resetPlatformCaches() {
+  state.items = []
+  state.total = 0
+  state.pages = 1
+  state.page = 1
+  state.selected.clear()
+  state.stats = null
+  state.roots = []
+  state.chatLoaded = false
+  state.chatSessions = []
+  state.chatCurrent = ''
+  state.chatAccount = ''
+}
+
+async function switchPlatform(platform) {
+  if (!platform || platform === state.platform) return
+  const data = await api('/api/platform', { method: 'POST', body: JSON.stringify({ platform }) })
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '切换平台失败', 'error')
+    return
+  }
+  state.platform = data.platform || platform
+  resetPlatformCaches()
+  renderPlatform()
+  await Promise.all([loadRoots(), loadStats(), loadSettings()])
+  if (state.view === 'chat') loadChat(true)
+  toast(`已切换到 ${platformName()}，索引与设置各自独立`)
+  if (state.stats && !state.stats.total) {
+    toast(`还没有 ${platformName()} 索引，正在扫描…`, 'info')
+    startScan(false, true)
+  }
+}
+
 function setView(view, push = true) {
   state.view = view
   $$('.view').forEach((node) => node.classList.toggle('active', node.id === `view-${view}`))
@@ -436,8 +516,19 @@ async function loadStats() {
   if (!data || data.ok === false) return
   state.stats = data
   state.version = data.version || state.version
+  state.platform = data.platform || state.platform
+  if (data.platforms) {
+    state.platforms = Object.fromEntries(data.platforms.map((item) => [item.key, item]))
+  }
   $('#versionText').textContent = `v${state.version}`
   $('#aboutVersion').textContent = `v${state.version}`
+  renderPlatform()
+
+  if (data.just_updated && !state.justUpdated) {
+    state.justUpdated = true
+    state.previousVersion = data.previous_version || ''
+    openChangelog({ version: state.version, updated: true })
+  }
 
   $('#statTotal').textContent = fmtNum(data.total)
   $('#statSize').textContent = fmtSize(data.total_size)
@@ -502,7 +593,7 @@ function renderTimeline(timeline) {
 function renderRoots(roots) {
   const box = $('#rootList')
   if (!roots.length) {
-    box.innerHTML = `<div class="empty" style="padding:24px"><strong>未发现数据目录</strong><p>请在设置里手动添加微信数据目录</p></div>`
+    box.innerHTML = `<div class="empty" style="padding:24px"><strong>未发现数据目录</strong><p>请在设置里手动添加${platformName()}数据目录</p></div>`
     return
   }
   box.innerHTML = roots
@@ -523,7 +614,7 @@ async function loadRecent() {
   const data = await api('/api/search?size=7&sort=mtime_desc&page=1')
   const box = $('#recentList')
   if (!data.items || !data.items.length) {
-    box.innerHTML = `<div class="empty" style="padding:24px"><strong>暂无文件</strong><p>扫描微信数据目录后显示</p></div>`
+    box.innerHTML = `<div class="empty" style="padding:24px"><strong>暂无文件</strong><p>扫描${platformName()}数据目录后显示</p></div>`
     return
   }
   box.innerHTML = data.items
@@ -949,7 +1040,7 @@ function renderSettings() {
   const box = $('#settingsRoots')
   if (!box) return
   if (!state.roots.length) {
-    box.innerHTML = `<div class="empty" style="padding:24px"><strong>还没有数据目录</strong><p>可以手动添加，或让程序自动探测</p></div>`
+    box.innerHTML = `<div class="empty" style="padding:24px"><strong>还没有${platformName()}数据目录</strong><p>可以手动添加，或让程序自动探测</p></div>`
     return
   }
   box.innerHTML = state.roots
@@ -986,6 +1077,11 @@ async function loadSettings() {
   state.settings = data.settings || {}
   $('#homePath').textContent = data.home || ''
   $('#scanOnStart').checked = !!state.settings.scan_on_start
+  const qqKeyInput = $('#qqKeyInput')
+  if (qqKeyInput) {
+    qqKeyInput.value = ''
+    qqKeyInput.placeholder = state.settings.qq_key ? '密钥已保存（只存本机）' : '16 位密钥'
+  }
   const ocr = $('#ocrEnabled')
   if (ocr) ocr.checked = state.settings.ocr_enabled !== false
 }
@@ -997,13 +1093,25 @@ function renderMediaStatus(data) {
   const totalImages = images ? images.count : 0
   badge.textContent = totalImages ? `图片 ${fmtNum(data.media_done || 0)} / ${fmtNum(totalImages)} 已处理` : '暂无图片'
   const key = data.key || {}
-  $('#keyStatus').textContent = key.has_key
-    ? `已获取密钥（${key.masked}），新图片会自动解密`
-    : '程序已在后台自动尝试，你只要在微信里正常点开图片即可，不用点按钮；急用可点「立即重试」'
+  const keyStatus = $('#keyStatus')
+  if (keyStatus) {
+    keyStatus.textContent =
+      state.platform === 'qq' || key.not_needed
+        ? 'QQ 的图片是普通图片，直接读取，不需要解密密钥'
+        : key.has_key
+          ? `已获取密钥（${key.masked}），新图片会自动解密`
+          : '程序已在后台自动尝试，你只要在微信里正常点开图片即可，不用点按钮；急用可点「立即重试」'
+  }
   const enrich = data.enrich || {}
-  $('#enrichStatus').textContent = enrich.running
-    ? enrich.message || `正在识别 ${enrich.done || 0}/${enrich.total || 0}`
-    : enrich.message || '解密图片、生成缩略图与视频封面'
+  const enrichStatus = $('#enrichStatus')
+  if (enrichStatus) {
+    enrichStatus.dataset.busy = enrich.running ? '1' : ''
+    enrichStatus.textContent = enrich.running
+      ? enrich.message || `正在识别 ${enrich.done || 0}/${enrich.total || 0}`
+      : state.platform === 'qq'
+        ? '生成 QQ 图片缩略图与 OCR 文字；QQ 图片无需解密'
+        : enrich.message || '解密图片、生成缩略图与视频封面'
+  }
 }
 
 /* ------------------------------------------------------------------ 进度状态 */
@@ -1084,7 +1192,7 @@ async function startScan(full = false, silent = false) {
   }
   state.scanStartedAt = Date.now()
   state.scanMode = full ? '重建' : '增量'
-  if (!silent) toast(full ? '开始重建索引…' : '开始增量索引…')
+  if (!silent) toast(`${platformName()}：${full ? '开始重建索引…' : '开始增量索引…'}`)
   setTimeout(() => pollProgress(), 300)
 }
 
@@ -1097,6 +1205,28 @@ async function loadChat(force = false) {
   state.chatLoaded = true
   state.chatSessions = data.sessions || []
   state.chatAccount = data.account || ''
+  const notice = $('#chatNotice')
+  const layout = $('.chat-layout')
+  if (state.platform === 'qq') {
+    const account = data.account || ''
+    if (data.ok) {
+      if (notice) notice.hidden = true
+      if (layout) layout.classList.remove('is-locked')
+      $('#chatSub').textContent = `账号 ${data.account_name || account} · ${state.chatSessions.length} 个会话 · 只读，不上传`
+      renderChatSessions()
+      return
+    }
+    $('#chatSub').textContent = 'QQ 聊天记录只读；附件检索、图片、视频与语音不受影响'
+    if (notice) {
+      notice.hidden = false
+      notice.innerHTML = `<span class="notice-icon">${icon('i-alert')}</span><div><strong>QQ 聊天记录未连接</strong>${esc(data.message || '')}${data.hint ? `<br>${esc(data.hint)}` : ''}${account ? `<br>账号：${esc(account)}` : ''}<div class="notice-cond">使用条件：首次提取密钥时 QQ 必须已登录并保持运行；密钥只存在 QQ 进程内存，QQ 关闭或未登录时只能检索附件。已保存密钥后可离线看历史。</div></div>`
+    }
+    if (layout) layout.classList.add('is-locked')
+    renderChatSessions()
+    return
+  }
+  if (notice) notice.hidden = true
+  if (layout) layout.classList.remove('is-locked')
   const account = data.account_name || data.account || ''
   $('#chatSub').textContent = data.ok
     ? `账号 ${account} · ${state.chatSessions.length} 个会话 · 只读，不上传`
@@ -1159,6 +1289,119 @@ async function openChat(session, name = '') {
   $('#chatMsgs').scrollTop = $('#chatMsgs').scrollHeight
 }
 
+/* ------------------------------------------------------------------ 更新与日志 */
+function updateRing(percent, indeterminate) {
+  const ring = $('#updateRingBar')
+  const wrap = $('.update-ring')
+  const label = $('#updatePct')
+  if (!ring || !wrap || !label) return
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0))
+  wrap.classList.toggle('indeterminate', !!indeterminate)
+  ring.style.strokeDashoffset = String(113.1 * (1 - pct / 100))
+  label.textContent = indeterminate ? '…' : `${Math.round(pct)}%`
+}
+
+function renderUpdate(data) {
+  if (!data) return
+  const stage = data.stage || data.status || 'idle'
+  state.update = { ...state.update, ...data, stage }
+  const box = $('#updateFloat')
+  const title = $('#updateTitle')
+  const sub = $('#updateSub')
+  if (!box) return
+  if (stage === 'none' || stage === 'idle' || stage === 'error' || stage === 'downloaded') {
+    box.hidden = true
+    if (stage === 'downloaded') {
+      toast(`更新 v${data.version || ''} 已下载完成，重启后生效`)
+    } else if (stage === 'error' && data.message) {
+      toast(data.message, 'error')
+    }
+    return
+  }
+  if (state.updateHidden) {
+    box.hidden = true
+    return
+  }
+  box.hidden = false
+  if (stage === 'checking') {
+    title.textContent = '正在检查更新'
+    sub.textContent = '后台进行，不打扰你的操作'
+    updateRing(0, true)
+    return
+  }
+  if (stage === 'available') {
+    title.textContent = `发现新版本${data.version ? ` v${data.version}` : ''}`
+    sub.textContent = '正在后台下载，可以继续使用'
+    updateRing(0, true)
+    return
+  }
+  if (stage === 'downloading') {
+    const pct = data.percent || 0
+    title.textContent = `正在下载${data.version ? ` v${data.version}` : '更新'}`
+    const total = Number(data.total) || 0
+    const moved = Number(data.transferred) || 0
+    sub.textContent =
+      total > 0
+        ? `${fmtSize(moved)} / ${fmtSize(total)} · 后台进行，可继续使用`
+        : '后台下载中，可以继续使用'
+    updateRing(pct, total <= 0 && pct <= 0)
+  }
+}
+
+async function loadChangelog() {
+  const data = await api('/api/changelog')
+  if (!data || data.ok === false) return null
+  state.changelog = data
+  return data
+}
+
+function renderChangelog(data, opts = {}) {
+  const box = $('#changelogList')
+  if (!box) return
+  const current = data.current || state.version
+  const versions = data.versions || []
+  $('#changelogSub').textContent = opts.updated
+    ? `已更新到 v${current}${state.previousVersion ? `（原 v${state.previousVersion}）` : ''} · 下面是本次与历史更新`
+    : `ChatSeek 从第一个版本到 v${current} 的全部更新`
+  box.innerHTML = versions
+    .map((item) => {
+      const isCurrent = item.version === current
+      const tag = isCurrent ? `<span class="cl-tag">${opts.updated ? '本次更新' : '当前版本'}</span>` : ''
+      const bullets = (item.items || []).map((text) => `<li>${esc(text)}</li>`).join('')
+      return `<section class="cl-item${isCurrent ? ' current' : ''}" data-version="${esc(item.version)}">
+        <div class="cl-head">
+          <span class="cl-ver">v${esc(item.version)}</span>
+          ${tag}
+          <span class="cl-title">${esc(item.title || '')}</span>
+          <span class="cl-date">${esc(item.date || '')}</span>
+        </div>
+        <ul class="cl-list">${bullets}</ul>
+      </section>`
+    })
+    .join('')
+  const target = opts.version && versions.find((item) => item.version === opts.version)
+  requestAnimationFrame(() => {
+    const node = target ? box.querySelector(`[data-version="${CSS.escape(target.version)}"]`) : box.querySelector('.cl-item.current')
+    if (node) node.scrollIntoView({ block: 'start' })
+  })
+}
+
+async function openChangelog(opts = {}) {
+  const data = state.changelog || (await loadChangelog())
+  if (!data) {
+    toast('更新日志加载失败', 'error')
+    return
+  }
+  renderChangelog(data, opts)
+  const modal = $('#changelogModal')
+  if (modal) modal.hidden = false
+}
+
+function closeChangelog() {
+  const modal = $('#changelogModal')
+  if (modal) modal.hidden = true
+}
+
 /* ------------------------------------------------------------------ 初始化 */
 function bindEvents() {
   $$('.nav-item').forEach((node) => {
@@ -1173,6 +1416,20 @@ function bindEvents() {
       event.preventDefault()
       setView(node.dataset.view)
     })
+  })
+
+  $$('#platformSwitch button').forEach((btn) => {
+    btn.addEventListener('click', () => switchPlatform(btn.dataset.platform))
+  })
+
+  $('#changelogBtn').addEventListener('click', () => openChangelog())
+  $('#changelogBtn2').addEventListener('click', () => openChangelog())
+  $('#closeChangelog').addEventListener('click', closeChangelog)
+  $$('[data-close-changelog]').forEach((node) => node.addEventListener('click', closeChangelog))
+  $('#updateHide').addEventListener('click', () => {
+    state.updateHidden = true
+    const box = $('#updateFloat')
+    if (box) box.hidden = true
   })
 
   const input = $('#globalSearch')
@@ -1204,7 +1461,8 @@ function bindEvents() {
       input.select()
     }
     if (event.key === 'Escape') {
-      if (!$('#detailPanel').hidden) closeDetail()
+      if (!$('#changelogModal').hidden) closeChangelog()
+      else if (!$('#detailPanel').hidden) closeDetail()
     }
   })
 
@@ -1343,6 +1601,55 @@ function bindEvents() {
       loadStats()
     }
   })
+  $('#saveQQKeyBtn').addEventListener('click', async () => {
+    const key = ($('#qqKeyInput').value || '').trim()
+    if (key.length < 8 || key.length > 32) {
+      toast('QQ 密钥通常是 16 位字符，请检查后重试', 'error')
+      return
+    }
+    const data = await api('/api/settings', { method: 'POST', body: JSON.stringify({ qq_key: key }) })
+    if (!data || !data.ok) {
+      toast((data && data.message) || '保存失败', 'error')
+      return
+    }
+    $('#qqKeyInput').value = ''
+    $('#qqKeyInput').placeholder = '密钥已保存（只存本机）'
+    toast('QQ 密钥已保存，正在读取聊天记录')
+    await loadChat(true)
+  })
+  $('#qqAutoKeyBtn').addEventListener('click', async () => {
+    const ok = confirm(
+      '自动提取会先关闭当前 QQ，再用调试器重新打开 QQ 读取数据库口令。\n\n' +
+        '请保持 QQ 登录；如果弹出登录窗口，请扫码或输入密码完成登录。\n' +
+        '提取完成后 ChatSeek 会重新打开 QQ。\n\n' +
+        '继续吗？',
+    )
+    if (!ok) return
+    const btn = $('#qqAutoKeyBtn')
+    btn.disabled = true
+    btn.textContent = '正在提取…'
+    toast('正在关闭并重启 QQ 提取密钥，可能需要 2–5 分钟')
+    try {
+      const data = await api('/api/qq/key/extract', { method: 'POST', body: '{}' })
+      if (data && data.ok) {
+        $('#qqKeyInput').value = ''
+        $('#qqKeyInput').placeholder = '密钥已保存（只存本机）'
+        toast(data.message || '密钥已提取并保存')
+        await loadChat(true)
+      } else {
+        alert((data && data.message) || '提取失败，请查看设置页提示')
+      }
+    } catch (err) {
+      alert(`提取失败：${err.message || err}`)
+    } finally {
+      btn.disabled = false
+      btn.textContent = '自动提取'
+    }
+  })
+  $('#reloadQQChatBtn').addEventListener('click', async () => {
+    toast('正在重新解密聊天库…')
+    await loadChat(true)
+  })
   $('#enrichBtn').addEventListener('click', async () => {
     const data = await api('/api/enrich/start', { method: 'POST', body: '{}' })
     toast(data.ok ? '开始识别图片与视频…' : data.message || '无法开始', data.ok ? 'info' : 'error')
@@ -1413,7 +1720,16 @@ async function boot() {
   const health = await api('/api/health')
   if (health && health.ok) {
     state.version = health.version || state.version
+    state.platform = health.platform || state.platform
+    if (health.platforms) {
+      state.platforms = Object.fromEntries(health.platforms.map((item) => [item.key, item]))
+    }
     $('#versionText').textContent = `v${state.version}`
+  }
+  renderPlatform()
+  if (window.wxs && window.wxs.onUpdateState) {
+    window.wxs.onUpdateState(renderUpdate)
+    if (window.wxs.getUpdateState) window.wxs.getUpdateState().then(renderUpdate)
   }
   await loadSettings()
   await loadRoots()

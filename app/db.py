@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS files (
     path TEXT NOT NULL UNIQUE,
     root TEXT NOT NULL,
     account TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'wechat',
     category TEXT NOT NULL,
     ext TEXT,
     name TEXT NOT NULL,
@@ -47,6 +48,8 @@ CREATE TABLE IF NOT EXISTS files (
     mtime REAL NOT NULL DEFAULT 0,
     ym TEXT,
     hash_head TEXT,
+    thumb TEXT,
+    cover TEXT,
     text_state TEXT NOT NULL DEFAULT 'none',
     text_len INTEGER NOT NULL DEFAULT 0,
     seen_at REAL NOT NULL DEFAULT 0
@@ -92,9 +95,24 @@ def init() -> None:
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """老版本索引库平滑升级：补平台列、封面列，不改动已有数据。"""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+    additions = {
+        "platform": "TEXT NOT NULL DEFAULT 'wechat'",
+        "thumb": "TEXT",
+        "cover": "TEXT",
+    }
+    for name, ddl in additions.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE files ADD COLUMN {name} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_platform ON files(platform)")
 
 
 def get_meta(key: str, default: str = "") -> str:
@@ -171,9 +189,12 @@ _SORTS = {
 }
 
 
-def _filters(q: str, category: str, date_from: str, date_to: str) -> tuple[str, list[Any]]:
+def _filters(q: str, category: str, date_from: str, date_to: str, platform: str = "") -> tuple[str, list[Any]]:
     where = []
     params: list[Any] = []
+    if platform:
+        where.append("f.platform = ?")
+        params.append(platform)
     if category and category != "全部":
         where.append("f.category = ?")
         params.append(category)
@@ -192,6 +213,7 @@ def search(
     sort: str = "relevance",
     page: int = 1,
     size: int = 30,
+    platform: str = "",
 ) -> dict:
     from .text import loose_expr, query_expr
 
@@ -200,7 +222,7 @@ def search(
     size = max(1, min(100, int(size or 30)))
     offset = (page - 1) * size
     order = _SORTS.get(sort, "f.mtime DESC")
-    where, params = _filters(q, category, date_from, date_to)
+    where, params = _filters(q, category, date_from, date_to, platform)
 
     conn = connect()
     try:
@@ -315,8 +337,10 @@ def _row_to_item(conn, row, q: str = "") -> dict:
     except Exception:
         body = ""
     path = Path(row["path"])
-    cover = ""
-    if row["category"] == "视频":
+    cover = str(row["cover"] or "") if "cover" in row.keys() else ""
+    if cover and not Path(cover).exists():
+        cover = ""
+    if not cover and row["category"] == "视频":
         cached = home_dir() / "media" / "thumb" / f"v{row['id']}.jpg"
         if cached.exists():
             cover = str(cached)
@@ -326,8 +350,10 @@ def _row_to_item(conn, row, q: str = "") -> dict:
                 if candidate.exists():
                     cover = str(candidate)
                     break
-    thumb = ""
-    if row["category"] == "图片":
+    thumb = str(row["thumb"] or "") if "thumb" in row.keys() else ""
+    if thumb and not Path(thumb).exists():
+        thumb = ""
+    if not thumb and row["category"] == "图片":
         cached = home_dir() / "media" / "thumb" / f"{row['id']}.jpg"
         if cached.exists():
             thumb = str(cached)
@@ -339,6 +365,7 @@ def _row_to_item(conn, row, q: str = "") -> dict:
         "dir": str(path.parent),
         "ext": row["ext"],
         "category": row["category"],
+        "platform": row["platform"] if "platform" in row.keys() else "wechat",
         "size": row["size"],
         "mtime": row["mtime"],
         "mtime_text": dt.datetime.fromtimestamp(row["mtime"]).strftime("%Y-%m-%d %H:%M") if row["mtime"] else "",
@@ -383,36 +410,65 @@ def snippet_for(item: dict, q: str) -> str:
         conn.close()
 
 
-def stats() -> dict:
+def stats(platform: str = "") -> dict:
     conn = connect()
+    where = " WHERE platform = ?" if platform else ""
+    params = [platform] if platform else []
     try:
-        total = conn.execute("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files").fetchone()
+        total = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files" + where, params
+        ).fetchone()
         by_cat = [
             {"category": r["category"], "count": r["c"], "size": r["s"]}
             for r in conn.execute(
-                "SELECT category, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files GROUP BY category ORDER BY c DESC"
+                "SELECT category, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY category ORDER BY c DESC",
+                params,
             )
         ]
         by_account = [
             {"account": r["account"], "count": r["c"], "size": r["s"]}
             for r in conn.execute(
-                "SELECT account, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files GROUP BY account ORDER BY c DESC"
+                "SELECT account, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY account ORDER BY c DESC",
+                params,
             )
         ]
         by_root = [
             {"root": r["root"], "count": r["c"], "size": r["s"]}
             for r in conn.execute(
-                "SELECT root, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files GROUP BY root ORDER BY c DESC"
+                "SELECT root, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY root ORDER BY c DESC",
+                params,
             )
         ]
-        text_count = conn.execute("SELECT COUNT(*) AS c FROM files WHERE text_len > 0").fetchone()["c"]
-        ocr_count = conn.execute("SELECT COUNT(*) AS c FROM media WHERE ocr_text <> ''").fetchone()["c"]
-        image_done = conn.execute(
-            "SELECT COUNT(*) AS c FROM media WHERE state IN ('ok','fail')"
+        text_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM files WHERE text_len > 0" + (" AND platform = ?" if platform else ""),
+            params,
         ).fetchone()["c"]
-        last_scan = conn.execute("SELECT value FROM meta WHERE key='last_scan'").fetchone()
-        last_scan_text = conn.execute("SELECT value FROM meta WHERE key='last_scan_text'").fetchone()
+        ocr_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM media m JOIN files f ON f.id=m.file_id WHERE m.ocr_text <> ''"
+            + (" AND f.platform = ?" if platform else ""),
+            params,
+        ).fetchone()["c"]
+        image_done = conn.execute(
+            "SELECT COUNT(*) AS c FROM media m JOIN files f ON f.id=m.file_id WHERE m.state IN ('ok','fail')"
+            + (" AND f.platform = ?" if platform else ""),
+            params,
+        ).fetchone()["c"]
+        last_scan = conn.execute("SELECT value FROM meta WHERE key=?", (f"last_scan:{platform}" if platform else "last_scan",)).fetchone()
+        last_scan_text = conn.execute(
+            "SELECT value FROM meta WHERE key=?", (f"last_scan_text:{platform}" if platform else "last_scan_text",)
+        ).fetchone()
+        if platform == "wechat" and not last_scan:
+            last_scan = conn.execute("SELECT value FROM meta WHERE key='last_scan'").fetchone()
+        if platform == "wechat" and not last_scan_text:
+            last_scan_text = conn.execute("SELECT value FROM meta WHERE key='last_scan_text'").fetchone()
         return {
+            "platform": platform,
             "total": total["c"],
             "total_size": total["s"],
             "by_category": by_cat,
@@ -443,37 +499,41 @@ def remove_files(ids: list[int]) -> None:
         conn.close()
 
 
-def files_where(where: str, limit: int = 200) -> list[dict]:
+def files_where(where: str, limit: int = 200, platform: str = "") -> list[dict]:
     conn = connect()
     try:
+        clause = where + (" AND platform = ?" if platform else "")
+        params: list[Any] = [platform] if platform else []
         rows = conn.execute(
-            f"SELECT * FROM files WHERE {where} ORDER BY size DESC LIMIT ?", (limit,)
+            f"SELECT * FROM files WHERE {clause} ORDER BY size DESC LIMIT ?", [*params, limit]
         ).fetchall()
         return [_row_to_item(conn, r) for r in rows]
     finally:
         conn.close()
 
 
-def duplicates(limit: int = 200) -> dict:
+def duplicates(limit: int = 200, platform: str = "") -> dict:
     conn = connect()
     try:
+        platform_sql = " AND platform = ?" if platform else ""
+        params: list[Any] = [platform] if platform else []
         groups = conn.execute(
-            """
+            f"""
             SELECT size, hash_head, COUNT(*) AS c
             FROM files
-            WHERE size > 0 AND hash_head IS NOT NULL AND hash_head <> ''
+            WHERE size > 0 AND hash_head IS NOT NULL AND hash_head <> ''{platform_sql}
             GROUP BY size, hash_head
             HAVING COUNT(*) > 1
             ORDER BY (COUNT(*) - 1) * size DESC
             LIMIT ?
             """,
-            (limit,),
+            [*params, limit],
         ).fetchall()
         result = []
         for group in groups:
             members = conn.execute(
-                "SELECT * FROM files WHERE size=? AND hash_head=? ORDER BY mtime ASC",
-                (group["size"], group["hash_head"]),
+                "SELECT * FROM files WHERE size=? AND hash_head=?" + platform_sql + " ORDER BY mtime ASC",
+                [group["size"], group["hash_head"], *params],
             ).fetchall()
             items = []
             for row in members:
@@ -506,14 +566,16 @@ def duplicates(limit: int = 200) -> dict:
         conn.close()
 
 
-def timeline() -> list[dict]:
+def timeline(platform: str = "") -> list[dict]:
     conn = connect()
     try:
         rows = conn.execute(
             """
             SELECT substr(ym, 1, 7) AS ym, COUNT(*) AS c, COALESCE(SUM(size),0) AS s
-            FROM files WHERE ym <> '' GROUP BY ym ORDER BY ym DESC LIMIT 12
-            """
+            FROM files WHERE ym <> ''""" + (" AND platform = ?" if platform else "") + """
+            GROUP BY ym ORDER BY ym DESC LIMIT 12
+            """,
+            [platform] if platform else [],
         ).fetchall()
         return [{"ym": r["ym"], "count": r["c"], "size": r["s"]} for r in rows]
     finally:

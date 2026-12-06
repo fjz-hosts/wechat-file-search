@@ -1,4 +1,4 @@
-"""本地设置：手动数据目录、扫描偏好。只存本地，不出网。"""
+"""本地设置：当前平台、手动数据目录、扫描偏好。只存本地，不出网。"""
 from __future__ import annotations
 
 import json
@@ -7,13 +7,18 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from . import platforms
 from .paths import config_file
 
 _LOCK = threading.RLock()
 
 DEFAULTS: dict[str, Any] = {
-    # 用户手动添加的数据目录，优先级最高
+    # 当前查看的平台：wechat / qq
+    "platform": "wechat",
+    # 微信：用户手动添加的数据目录，优先级最高
     "manual_dirs": [],
+    # QQ：用户手动添加的 Tencent Files 目录
+    "manual_dirs_qq": [],
     # 自动探测到的目录被用户手动忽略
     "ignored_dirs": [],
     # 是否在启动时自动增量扫描
@@ -24,10 +29,14 @@ DEFAULTS: dict[str, Any] = {
     "image_decode": True,
     "ocr_enabled": True,
     "auto_enrich": True,
-    # 32 位十六进制图片密钥（留空表示自动从微信进程读取）
+    # 32 位十六进制图片密钥（仅微信使用，留空表示自动从微信进程读取）
     "image_key": "",
+    # QQ NT 数据库口令（16 位，首次用 QQBackup 工具提取；只存本机）
+    "qq_key": "",
     # 三期开关（默认关闭，需二次确认）
     "chat_decrypt": False,
+    # 上次运行的版本号：用于升级后展示「本次更新内容」
+    "last_run_version": "",
 }
 
 
@@ -64,20 +73,36 @@ def save(patch: dict[str, Any]) -> dict[str, Any]:
         return data
 
 
-def manual_dirs() -> list[str]:
-    dirs = load().get("manual_dirs") or []
+def current_platform() -> str:
+    return platforms.normalize(load().get("platform"))
+
+
+def set_platform(value: str) -> str:
+    key = platforms.normalize(value)
+    save({"platform": key})
+    return key
+
+
+def _dirs_key(platform: str | None = None) -> str:
+    return "manual_dirs_qq" if platforms.normalize(platform or current_platform()) == "qq" else "manual_dirs"
+
+
+def manual_dirs(platform: str | None = None) -> list[str]:
+    dirs = load().get(_dirs_key(platform)) or []
     return [str(d) for d in dirs if isinstance(d, str) and d.strip()]
 
 
-def add_manual_dir(path: str) -> dict[str, Any]:
+def add_manual_dir(path: str, platform: str | None = None) -> dict[str, Any]:
     path = str(Path(path))
+    key = _dirs_key(platform)
     data = load()
-    dirs = [d for d in data["manual_dirs"] if os.path.normcase(d) != os.path.normcase(path)]
+    dirs = [d for d in data[key] if os.path.normcase(d) != os.path.normcase(path)]
     dirs.insert(0, path)
-    return save({"manual_dirs": dirs})
+    return save({key: dirs})
 
 
-def remove_manual_dir(path: str) -> dict[str, Any]:
+def remove_manual_dir(path: str, platform: str | None = None) -> dict[str, Any]:
+    key = _dirs_key(platform)
     data = load()
-    dirs = [d for d in data["manual_dirs"] if os.path.normcase(d) != os.path.normcase(path)]
-    return save({"manual_dirs": dirs})
+    dirs = [d for d in data[key] if os.path.normcase(d) != os.path.normcase(path)]
+    return save({key: dirs})
