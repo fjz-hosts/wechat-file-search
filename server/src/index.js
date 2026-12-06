@@ -29,7 +29,7 @@ app.get('/', (_req, res) => res.redirect('/admin/'))
 app.get('/api/health', async (_req, res) => {
   try {
     await one('SELECT 1 AS ok')
-    res.json({ ok: true, time: new Date().toISOString(), version: '1.0.0' })
+    res.json({ ok: true, time: new Date().toISOString(), version: '1.0.0', appName: config.appName })
   } catch (error) {
     res.status(500).json({ ok: false, error: '数据库连接失败', detail: String(error?.message || error).slice(0, 160) })
   }
