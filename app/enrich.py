@@ -329,14 +329,19 @@ class EnrichJob:
         with self._lock:
             self._state.update(patch)
 
-    def start(self, try_key: bool = True) -> dict[str, Any]:
+    def start(self, try_key: bool = True, redo_ocr: bool = False) -> dict[str, Any]:
         with self._lock:
             if self._state["running"]:
                 return {"ok": False, "message": "正在识别中"}
             self._state = self._idle()
             self._state.update({"running": True, "stage": "prepare", "started_at": time.time(), "message": "准备识别…"})
             self._cancel.clear()
-            self._thread = threading.Thread(target=self._run, args=(try_key,), name="wxs-enrich", daemon=True)
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(try_key, redo_ocr),
+                name="wxs-enrich",
+                daemon=True,
+            )
             self._thread.start()
         return {"ok": True}
 
@@ -344,7 +349,7 @@ class EnrichJob:
         self._cancel.set()
         return {"ok": True}
 
-    def _run(self, try_key: bool = True) -> None:
+    def _run(self, try_key: bool = True, redo_ocr: bool = False) -> None:
         try:
             conf = settings.load()
             key_hex = str(conf.get("image_key") or "").strip()
@@ -352,15 +357,19 @@ class EnrichJob:
 
             conn = db.connect()
             image_rows = conn.execute(
-                """SELECT f.id, f.path, f.platform, COALESCE(m.state, '') AS state
+                """SELECT f.id, f.path, f.platform, COALESCE(m.state, '') AS state,
+                          COALESCE(m.ocr_text, '') AS ocr_text
                    FROM files f LEFT JOIN media m ON m.file_id=f.id
                    WHERE f.category='图片'"""
             ).fetchall()
-            # 旧版可能留下「state=ok 但缩略图已被清理」的记录，不能只看 state
+            # 旧版可能留下「state=ok 但缩略图已被清理」的记录，不能只看 state；
+            # redo_ocr 时把「处理过但没有 OCR 文本」的图片重新捡起来。
             images = [
                 row
                 for row in image_rows
-                if row["state"] not in ("ok", "unsupported") or not thumb_path(row["id"]).exists()
+                if row["state"] not in ("ok", "unsupported")
+                or not thumb_path(row["id"]).exists()
+                or (redo_ocr and not str(row["ocr_text"] or "").strip())
             ]
             video_rows = conn.execute(
                 """SELECT f.id, f.path, f.platform, COALESCE(m.state, '') AS state

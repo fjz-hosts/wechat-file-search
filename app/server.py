@@ -307,6 +307,11 @@ class Api:
         try_key = True if body is None else bool(body.get("try_key", True))
         return enrich.job().start(try_key=try_key)
 
+    def enrich_ocr(self, body: dict | None = None) -> dict:
+        """只补 OCR：把处理过但没有文字结果的图片重新识别一遍。"""
+        try_key = True if body is None else bool(body.get("try_key", True))
+        return enrich.job().start(try_key=try_key, redo_ocr=True)
+
 
     # ----------------------------------------------------------------- POST
     def scan_start(self, body: dict) -> dict:
@@ -561,6 +566,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/platform": lambda: api.set_platform(body),
             "/api/rescan": lambda: api.rescan_root(body),
             "/api/enrich/start": lambda: api.enrich_start(body),
+            "/api/enrich/ocr": lambda: api.enrich_ocr(body),
             "/api/key/extract": api.key_extract,
             "/api/qq/key/extract": lambda: api.extract_qq_key(body),
             "/api/key": lambda: api.set_key(body),

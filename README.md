@@ -28,6 +28,24 @@ ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支�
 | 聊天记录只读 | ✅ | ✅ | 微信通过内置组件读取；QQ 需先在本机提取一次密钥，之后可离线看历史 |
 | 自动更新 | ✅ | ✅ | 静默下载、环形进度、完成后只弹一次对话框 |
 
+## 外部集成（MCP / Skill）
+
+ChatSeek 可以把本地索引能力交给支持 MCP 的 AI 客户端（Claude Desktop、Trae、Cursor 等）：
+
+- MCP 服务：`integration/chatseek_mcp.py`（单文件、纯标准库、只连 `127.0.0.1`）
+- 技能说明：`integration/skill/chatseek/SKILL.md`（不支持 MCP 时用 CLI 兜底）
+- 一键注册：`integration/register.ps1`（自动探测客户端并合并 `mcpServers`，写前备份）
+- 默认 `metadata` 模式：只回文件名、时间、大小、路径，正文 / OCR / 聊天内容不回传
+- 删除走“计划 → 确认令牌 → 执行”，不会静默删除
+
+```powershell
+cd integration
+powershell -ExecutionPolicy Bypass -File .\register.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File .\register.ps1
+```
+
+详细说明、工具清单与隐私边界见 [integration/README.md](integration/README.md)。
+
 ### QQ 的目录覆盖
 
 - **QQ NT（9.9+）**：`nt_qq\nt_data\Pic`（图片）、`Ptt`（语音）、`Video`（视频 + Thumb 封面）、`File`（文档/压缩包）、`dataline`，以及账号根目录 `FileRecv`

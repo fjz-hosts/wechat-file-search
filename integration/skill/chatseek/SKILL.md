@@ -1,0 +1,132 @@
+---
+name: chatseek
+description: 本机微信 / QQ 附件检索。查最近图片、文件、文档正文、图片 OCR、重复文件、清理与导出。所有数据留在本机，默认不返回正文。
+---
+
+# ChatSeek 本地检索技能
+
+把本机的微信 / QQ 聊天附件索引交给 AI 使用。适用场景：
+
+- “我最近发了 / 收到哪些图片、视频、文档？”
+- “上个月有没有人发过报价单 / 合同 / 发票？”
+- “这张图里写了什么？”“这份文档正文是什么？”
+- “微信 / QQ 里有多少重复文件？能清出多少空间？”
+- “把这几份文件导出到桌面。”
+- “我最近和谁聊过？聊天记录里有没有提到某件事？”
+
+不适用：与微信 / QQ 本地附件无关的通用搜索、联网新闻、网页内容。
+
+---
+
+## 一、先决条件与启动顺序
+
+优先使用 MCP 工具（名称以 `chatseek_` 开头）。如果当前环境没有 MCP，用 CLI 兜底：
+
+```powershell
+python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --cli <工具名> --args "<JSON>"
+```
+
+首次使用先跑技能自带脚本（会同步 MCP 服务、自检、可选静默安装）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" -Install
+```
+
+它会把 MCP 服务放到 `%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py`，并在源码运行时自动带上 `CHATSEEK_PROJECT`。
+
+首次使用严格按下面顺序，不要跳步：
+
+1. **`chatseek_status`** —— 确认是否安装、后端是否可用、当前平台（微信 / QQ）、索引数量、隐私模式。
+2. **未安装** → `chatseek_install`。它会从 GitHub 镜像下载安装包、校验 SHA-512、静默安装。已安装不会自动升级。
+3. **索引为空或刚收到新文件** → `chatseek_scan(action="start")`，再用 `action="progress"` 看进度。
+4. **OCR 没跑过（`ocr_indexed=0`）** → `chatseek_enrich(action="start")`，等进度跑完。之后图片里的文字才能被搜到。
+5. 再开始回答用户问题。
+
+如果 `chatseek_status` 返回 `installed=false` 且安装失败，直接告诉用户需要手动安装，不要编造结果。
+
+---
+
+## 二、隐私铁律（不可协商）
+
+1. **默认 `metadata` 模式不要改。** 即使要开 `content`，也必须由用户在本机执行 `python chatseek_mcp.py --allow-content` 授权，然后再调用 `chatseek_set_privacy(mode="content", confirm="我已知晓内容会进入模型上下文")`。模型不得替用户执行授权命令。
+2. **绝不把工具返回的正文、OCR、聊天记录复制到任何外部服务**：网页、在线翻译、第三方 API、公开链接、代码仓库，一律禁止。
+3. **绝不上传原始文件。** 需要给用户看图片时，用 `chatseek_save_preview` 存到本地目录，只把路径告诉用户。
+4. **删除必须二次确认。** 先把 `chatseek_cleanup_plan` 的清单用人类可读的方式列给用户，得到明确“可以删 / 确认”后，才把 `confirm_token` 传给 `chatseek_cleanup_apply`。用户没有明确同意时，只能停在计划阶段。
+5. **不主动提取密钥。** `chatseek_extract_key` 默认禁用；QQ 提取会重启 QQ，必须让用户自己在 ChatSeek 界面操作。
+6. 不要把 `%LOCALAPPDATA%\ChatSeek\data\config.json`、`index.db`、密钥、审计日志的内容发给任何人。
+
+---
+
+## 三、工具选择
+
+| 用户意图 | 调用 |
+| --- | --- |
+| 最近发了什么 | `chatseek_recent_media(days=7, category="图片")` |
+| 按关键词找文件 | `chatseek_search(q="关键词")` |
+| 按时间找 | `chatseek_search(date_from="2026-11-01", date_to="2026-11-30")` |
+| 补做图片 OCR | `chatseek_enrich(redo_ocr=true)` |
+| 看某个文件详情 | `chatseek_file_detail(id=...)` |
+| 读文档正文 / 图片 OCR | `chatseek_read_text(id=..., part="both")`（仅 content） |
+| 重复文件 | `chatseek_duplicates(verified=false)`；要精确用 `verified=true` |
+| 清理 | `chatseek_cleanup_plan` → 用户确认 → `chatseek_cleanup_apply` |
+| 导出 | `chatseek_export(ids=[...], target="绝对路径")` |
+| 图片存本地 | `chatseek_save_preview(id=..., target="绝对路径")` |
+| 空间 / 分类统计 | `chatseek_stats` |
+| 数据目录 | `chatseek_roots` |
+| 切微信 / QQ | `chatseek_platform(platform="qq")` |
+| 聊天记录 | `chatseek_chat(action="status" / "sessions" / "messages")` |
+
+检索技巧：
+
+- 中文支持单字与二元组，短词也能命中；
+- 文件名和正文一起搜；OCR 结果也进同一索引；
+- 先宽后窄：先 `q` 或时间范围，再按 `category` 过滤；
+- `size` 最大 100，默认 30，别一次拉太多。
+
+---
+
+## 四、回答规范
+
+- 先给结论，再给清单：数量、时间范围、总大小、最相关的几条。
+- 文件用 `display_name`（人类可读名）而不是 `.dat` 哈希名；哈希名只在用户要求精确路径时给。
+- 给每条结果带 `id`，方便后续读取、导出、清理。
+- 统计口径说清楚：是当前平台（微信 / QQ）还是全部；是索引内还是磁盘实际。
+- 没查到就说没查到，不要根据文件名猜内容。
+- metadata 模式下用户问“图里写了什么”，要解释：内容模式未开启，避免上传云端；给出开启条件，而不是硬答。
+
+---
+
+## 五、清理流程（必须按此执行）
+
+1. `chatseek_cleanup_plan(kind="duplicates")`，把返回的 `groups` 转成人类可读清单：
+   - 每组保留哪个（最早的那个）、删除哪些、能省多少；
+   - 总组数、总可回收空间。
+2. 明确问用户：“以上 N 组、共可回收 X，是否执行删除？删除走回收站。”
+3. 用户明确同意后，`chatseek_cleanup_apply(confirm_token="...")`。
+4. 汇报：删除数量、回收空间、失败项。令牌 10 分钟过期，过期就重新生成计划。
+
+零字节 / 一年以上大文件 / 缓存同理，分别用 `kind="zero" / "old" / "cache"`。
+
+---
+
+## 六、常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| `本机没有找到 ChatSeek` | 先 `chatseek_install`；失败则让用户手动安装 |
+| `等待后端就绪超时` | 让用户先手动打开一次 ChatSeek，再重试 |
+| 图片搜不到文字 | `chatseek_enrich` 跑 OCR；确认 `ocr_indexed > 0` |
+| 微信图片打不开 | 缺图片密钥；让用户在 ChatSeek 界面提取，或开启 `allow_key_extract` |
+| QQ 聊天为空 | 需要先在 ChatSeek 里提取 QQ 密钥 |
+| 工具列表里没有 chatseek | MCP 没注册成功；运行 `scripts\bootstrap.ps1` 或 `register.ps1`，重启客户端 |
+
+---
+
+## 七、自检命令
+
+```powershell
+python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --selftest
+python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --list-tools
+```
+
+`--selftest` 返回 `ok=true`、后端版本、索引数量，才算可用。
