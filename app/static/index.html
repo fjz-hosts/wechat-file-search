@@ -368,14 +368,18 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <div class="setting-row">
             <div>
               <strong>登录密码</strong>
-              <p class="muted">修改后下次登录使用新密码，当前登录不会中断。</p>
+              <p class="muted">通过注册邮箱验证码修改，当前登录不会中断。</p>
             </div>
             <button class="btn ghost sm" id="cloudShowChangePwd">修改密码</button>
           </div>
 
           <div class="cloud-subform" id="cloudChangePwdForm" hidden>
             <div class="cloud-form">
-              <input class="text-input sm" id="oldPassword" type="password" placeholder="原密码" autocomplete="current-password" />
+              <input class="text-input sm" id="changePwdEmail" type="email" placeholder="注册邮箱" readonly />
+              <input class="text-input sm" id="changePwdCode" type="text" placeholder="邮箱验证码" autocomplete="one-time-code" />
+            </div>
+            <div class="cloud-form">
+              <button class="btn ghost sm" id="changePwdSendCode" type="button">发送验证码</button>
               <input class="text-input sm" id="newPassword" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password" />
             </div>
             <div class="cloud-form">

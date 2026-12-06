@@ -388,13 +388,64 @@ async function cloudResetPassword() {
   cloudSetMessage('密码已重置，请用新密码登录', 'ok')
 }
 
+let changePwdCd = 0
+let changePwdTimer = null
+
+function changePwdEmail() {
+  return String(state.cloud?.user?.email || '').trim()
+}
+
+function startChangePwdCountdown() {
+  const btn = $('#changePwdSendCode')
+  changePwdCd = 60
+  btn.disabled = true
+  btn.textContent = changePwdCd + 's'
+  clearInterval(changePwdTimer)
+  changePwdTimer = setInterval(() => {
+    changePwdCd -= 1
+    btn.textContent = changePwdCd > 0 ? changePwdCd + 's' : '发送验证码'
+    if (changePwdCd <= 0) {
+      clearInterval(changePwdTimer)
+      btn.disabled = false
+    }
+  }, 1000)
+}
+
+async function cloudSendChangePwdCode() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const email = changePwdEmail()
+  if (!email) {
+    toast('当前账号没有可用邮箱，请重新登录后再试', 'error')
+    return
+  }
+  if (changePwdCd > 0) return
+  const btn = $('#changePwdSendCode')
+  btn.disabled = true
+  btn.textContent = '发送中…'
+  const result = await bridge.sendCode({ purpose: 'reset', email })
+  if (!result || result.ok === false) {
+    btn.disabled = false
+    btn.textContent = '发送验证码'
+    toast(result?.message || '验证码发送失败', 'error')
+    return
+  }
+  toast('验证码已发送，请查收注册邮箱')
+  startChangePwdCountdown()
+}
+
 async function cloudChangePassword() {
   const bridge = cloudBridge()
   if (!bridge) return
-  const oldPassword = $('#oldPassword').value
+  const email = changePwdEmail()
+  const code = $('#changePwdCode').value.trim()
   const newPassword = $('#newPassword').value
-  if (!oldPassword || !newPassword) {
-    toast('请填写原密码和新密码', 'error')
+  if (!email) {
+    toast('当前账号没有可用邮箱，请重新登录后再试', 'error')
+    return
+  }
+  if (!code) {
+    toast('请填写邮箱验证码', 'error')
     return
   }
   if (newPassword.length < 6) {
@@ -408,14 +459,14 @@ async function cloudChangePassword() {
   const btn = $('#changePwdSubmit')
   btn.disabled = true
   btn.textContent = '保存中…'
-  const result = await bridge.changePassword({ oldPassword, newPassword })
+  const result = await bridge.resetPassword({ email, code, password: newPassword })
   btn.disabled = false
   btn.textContent = '保存新密码'
   if (!result || result.ok === false) {
     toast(result?.message || '修改失败', 'error')
     return
   }
-  $('#oldPassword').value = ''
+  $('#changePwdCode').value = ''
   $('#newPassword').value = ''
   $('#newPassword2').value = ''
   $('#cloudChangePwdForm').hidden = true
@@ -1711,7 +1762,12 @@ function bindEvents() {
   $('#cloudShowChangePwd').addEventListener('click', () => {
     const form = $('#cloudChangePwdForm')
     form.hidden = !form.hidden
+    if (!form.hidden) {
+      $('#changePwdEmail').value = changePwdEmail()
+      $('#changePwdCode').focus()
+    }
   })
+  $('#changePwdSendCode').addEventListener('click', cloudSendChangePwdCode)
   $('#changePwdSubmit').addEventListener('click', cloudChangePassword)
   $('#cloudShowRegister').addEventListener('click', () => {
     const form = $('#cloudRegisterForm')
