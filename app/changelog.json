@@ -3,10 +3,22 @@
   "updated": "2026-12-06",
   "versions": [
     {
+      "version": "2.0.1",
+      "date": "2026-12-06",
+      "title": "更新下载更快",
+      "current": true,
+      "items": [
+        "更新源重新排序：优先使用实测更快的 gh-proxy.org、ghproxy.imciel.com、ghfast.top",
+        "把经常「能连上但几乎不走流量」的 gh-proxy.com 移到最后的兜底位置，避免更新卡在第一个源",
+        "再回退到 hk.gh-proxy.com、gh.monlor.com 与 GitHub 直连；所有下载仍会校验安装包哈希",
+        "安装包与后端版本同步更新到 2.0.1；本地索引、设置、登录状态与 QQ 密钥不受影响"
+      ]
+    },
+    {
       "version": "2.0.0",
       "date": "2026-12-06",
       "title": "双平台 + QQ 聊天记录",
-      "current": true,
+      "current": false,
       "items": [
         "更名 ChatSeek：从「只搜微信」升级为「微信 + QQ」双平台，同一套本地索引与检索",
         "新增 QQ 支持：自动探测 Tencent Files，索引 QQ NT / 旧版 QQ 的图片、视频、语音、文档与压缩包",
