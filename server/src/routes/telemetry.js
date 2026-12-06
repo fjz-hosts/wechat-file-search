@@ -4,7 +4,7 @@ import { authOptional, normalizeIp, rateLimit } from '../auth.js'
 
 export const telemetryRouter = express.Router()
 
-// WeSeek 只接受这些枚举事件。客户端不会上报文件名、搜索词、路径等任何内容，
+// ChatSeek 只接受这些枚举事件。客户端不会上报文件名、搜索词、路径等任何内容，
 // platform 字段承载「类别 / 扫描模式」等枚举值，便于后台按类型聚合。
 const EVENTS = new Set([
   'launch',

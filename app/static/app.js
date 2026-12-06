@@ -388,6 +388,40 @@ async function cloudResetPassword() {
   cloudSetMessage('密码已重置，请用新密码登录', 'ok')
 }
 
+async function cloudChangePassword() {
+  const bridge = cloudBridge()
+  if (!bridge) return
+  const oldPassword = $('#oldPassword').value
+  const newPassword = $('#newPassword').value
+  if (!oldPassword || !newPassword) {
+    toast('请填写原密码和新密码', 'error')
+    return
+  }
+  if (newPassword.length < 6) {
+    toast('新密码至少 6 位', 'error')
+    return
+  }
+  if (newPassword !== $('#newPassword2').value) {
+    toast('两次输入的新密码不一致', 'error')
+    return
+  }
+  const btn = $('#changePwdSubmit')
+  btn.disabled = true
+  btn.textContent = '保存中…'
+  const result = await bridge.changePassword({ oldPassword, newPassword })
+  btn.disabled = false
+  btn.textContent = '保存新密码'
+  if (!result || result.ok === false) {
+    toast(result?.message || '修改失败', 'error')
+    return
+  }
+  $('#oldPassword').value = ''
+  $('#newPassword').value = ''
+  $('#newPassword2').value = ''
+  $('#cloudChangePwdForm').hidden = true
+  toast('密码已修改，下次登录请使用新密码')
+}
+
 async function submitFeedback() {
   const bridge = cloudBridge()
   if (!bridge) return
@@ -1674,6 +1708,11 @@ function bindEvents() {
     if (event.key === 'Enter') cloudLogin()
   })
   $('#cloudLogoutBtn').addEventListener('click', cloudLogout)
+  $('#cloudShowChangePwd').addEventListener('click', () => {
+    const form = $('#cloudChangePwdForm')
+    form.hidden = !form.hidden
+  })
+  $('#changePwdSubmit').addEventListener('click', cloudChangePassword)
   $('#cloudShowRegister').addEventListener('click', () => {
     const form = $('#cloudRegisterForm')
     form.hidden = !form.hidden

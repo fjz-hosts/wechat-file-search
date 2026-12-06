@@ -396,6 +396,7 @@ function registerIpc() {
   handleCloud('cloud:sendCode', (payload) => cloud.sendCode(payload?.purpose, payload?.email || ''))
   handleCloud('cloud:register', (payload) => cloud.register(payload || {}))
   handleCloud('cloud:resetPassword', (payload) => cloud.resetPassword(payload || {}))
+  handleCloud('cloud:passwordChange', (payload) => cloud.changePassword(payload?.oldPassword || '', payload?.newPassword || ''))
   handleCloud('cloud:feedbackSubmit', (payload) => cloud.submitFeedback(payload || {}))
   handleCloud('cloud:feedbackList', async () => ({ items: await cloud.myFeedback() }))
   handleCloud('cloud:feedbackSeen', (payload) => cloud.markSeen(payload?.ids || []))

@@ -1,6 +1,6 @@
-# WeSeek 数据后台（账号 / 反馈 / 使用统计）
+# ChatSeek 数据后台（账号 / 反馈 / 使用统计）
 
-Node.js 20 + Express + Postgres 的独立服务，给 WeSeek 桌面端提供：
+Node.js 20 + Express + Postgres 的独立服务，给 ChatSeek 桌面端提供：
 
 - 邮箱账号体系（密码登录 / 邮箱验证码 / 找回密码 / 改密码），JWT 30 天；
 - 反馈中心（提交、查看处理状态、管理员回复）；

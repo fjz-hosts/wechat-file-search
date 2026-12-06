@@ -365,6 +365,25 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
             <button class="btn ghost sm" id="cloudLogoutBtn">退出登录</button>
           </div>
 
+          <div class="setting-row">
+            <div>
+              <strong>登录密码</strong>
+              <p class="muted">修改后下次登录使用新密码，当前登录不会中断。</p>
+            </div>
+            <button class="btn ghost sm" id="cloudShowChangePwd">修改密码</button>
+          </div>
+
+          <div class="cloud-subform" id="cloudChangePwdForm" hidden>
+            <div class="cloud-form">
+              <input class="text-input sm" id="oldPassword" type="password" placeholder="原密码" autocomplete="current-password" />
+              <input class="text-input sm" id="newPassword" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password" />
+            </div>
+            <div class="cloud-form">
+              <input class="text-input sm" id="newPassword2" type="password" placeholder="确认新密码" autocomplete="new-password" />
+              <button class="btn primary sm" id="changePwdSubmit">保存新密码</button>
+            </div>
+          </div>
+
           <div class="feedback-box">
             <div class="panel-head"><h3>提交反馈</h3><span class="muted">管理员回复会显示在下方</span></div>
             <div class="feedback-controls">

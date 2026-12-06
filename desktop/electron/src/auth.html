@@ -96,7 +96,7 @@
       <li><i>●</i><span>文件与聊天内容始终留在本机</span></li>
       <li><i>●</i><span>账号用于使用统计与问题反馈</span></li>
     </ul>
-    <div class="foot"><span id="authVersion">v2.0.1</span> · Windows 桌面端</div>
+    <div class="foot"><span id="authVersion">v2.0.2</span> · Windows 桌面端</div>
   </aside>
 
   <main class="main">
@@ -110,6 +110,7 @@
     <div class="tabs">
       <button class="tab on" data-tab="login" id="tabLogin">登录</button>
       <button class="tab" data-tab="register" id="tabReg">注册</button>
+      <button class="tab" data-tab="reset" id="tabReset">找回密码</button>
     </div>
 
     <!-- 登录 -->
@@ -152,6 +153,31 @@
       <div class="msg" id="regMsg"></div>
     </form>
 
+    <!-- 找回密码 -->
+    <form id="formReset">
+      <div class="field">
+        <label>注册邮箱</label>
+        <input id="resetEmail" placeholder="用于接收验证码" autocomplete="email" spellcheck="false">
+      </div>
+      <div class="field">
+        <label>验证码</label>
+        <div class="row">
+          <input id="resetCode" placeholder="6 位验证码" maxlength="6" inputmode="numeric">
+          <button class="code-btn" id="resetSendCodeBtn" type="button">发送验证码</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>新密码</label>
+        <input id="resetNewPassword" type="password" placeholder="至少 6 位" autocomplete="new-password">
+      </div>
+      <div class="field">
+        <label>确认新密码</label>
+        <input id="resetNewPassword2" type="password" placeholder="再输入一次" autocomplete="new-password">
+      </div>
+      <button class="submit" id="resetBtn" type="submit">重置密码</button>
+      <div class="msg" id="resetMsg"></div>
+    </form>
+
     <div class="spacer"></div>
     <div class="foot-note">
       登录信息经加密后保存在本机，仅用于识别账号；离线时无法登录，请先连接网络。
@@ -177,6 +203,7 @@ function setTab(name){
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name))
   $('formLogin').classList.toggle('on', name === 'login')
   $('formRegister').classList.toggle('on', name === 'register')
+  $('formReset').classList.toggle('on', name === 'reset')
 }
 document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setTab(t.dataset.tab)))
 
@@ -239,6 +266,29 @@ $('sendCodeBtn').addEventListener('click', async () => {
   }
 })
 
+let resetCd = 0, resetTimer = null
+$('resetSendCodeBtn').addEventListener('click', async () => {
+  const email = $('resetEmail').value.trim()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { msg($('resetMsg'), '请先填写注册邮箱', 'err'); return }
+  if (resetCd > 0) return
+  msg($('resetMsg'), '正在发送验证码…')
+  try {
+    const r = await cloud.sendCode({ purpose: 'reset', email })
+    if (!r || r.ok === false) throw new Error((r && r.message) || '发送失败')
+    msg($('resetMsg'), '验证码已发送，请查收邮件', 'ok')
+    resetCd = 60
+    $('resetSendCodeBtn').disabled = true
+    $('resetSendCodeBtn').textContent = resetCd + 's'
+    resetTimer = setInterval(() => {
+      resetCd -= 1
+      $('resetSendCodeBtn').textContent = resetCd > 0 ? resetCd + 's' : '发送验证码'
+      if (resetCd <= 0) { clearInterval(resetTimer); $('resetSendCodeBtn').disabled = false }
+    }, 1000)
+  } catch (err) {
+    msg($('resetMsg'), err.message || '验证码发送失败', 'err')
+  }
+})
+
 $('formRegister').addEventListener('submit', async (e) => {
   e.preventDefault()
   if (busy) return
@@ -262,6 +312,38 @@ $('formRegister').addEventListener('submit', async (e) => {
     msg($('regMsg'), err.message || '注册失败，请稍后再试', 'err')
   } finally {
     busy = false; $('regBtn').disabled = false
+  }
+})
+
+$('formReset').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (busy) return
+  const payload = {
+    email: $('resetEmail').value.trim(),
+    code: $('resetCode').value.trim(),
+    password: $('resetNewPassword').value,
+  }
+  if (!payload.email || !payload.code || !payload.password) {
+    msg($('resetMsg'), '请填写邮箱、验证码和新密码', 'err'); return
+  }
+  if (payload.password.length < 6) { msg($('resetMsg'), '新密码至少 6 位', 'err'); return }
+  if (payload.password !== $('resetNewPassword2').value) {
+    msg($('resetMsg'), '两次输入的新密码不一致', 'err'); return
+  }
+  busy = true; $('resetBtn').disabled = true; msg($('resetMsg'), '正在重置…')
+  try {
+    const r = await cloud.resetPassword(payload)
+    if (!r || r.ok === false) throw new Error((r && r.message) || '重置失败')
+    msg($('resetMsg'), '密码已重置，请用新密码登录', 'ok')
+    $('resetCode').value = ''
+    $('resetNewPassword').value = ''
+    $('resetNewPassword2').value = ''
+    $('loginAccount').value = payload.email
+    setTimeout(() => setTab('login'), 700)
+  } catch (err) {
+    msg($('resetMsg'), err.message || '重置失败，请稍后再试', 'err')
+  } finally {
+    busy = false; $('resetBtn').disabled = false
   }
 })
 </script>

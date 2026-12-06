@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('wxs', {
     sendCode: (payload) => ipcRenderer.invoke('cloud:sendCode', payload),
     register: (payload) => ipcRenderer.invoke('cloud:register', payload),
     resetPassword: (payload) => ipcRenderer.invoke('cloud:resetPassword', payload),
+    changePassword: (payload) => ipcRenderer.invoke('cloud:passwordChange', payload),
     submitFeedback: (payload) => ipcRenderer.invoke('cloud:feedbackSubmit', payload),
     myFeedback: () => ipcRenderer.invoke('cloud:feedbackList'),
     markSeen: (payload) => ipcRenderer.invoke('cloud:feedbackSeen', payload),

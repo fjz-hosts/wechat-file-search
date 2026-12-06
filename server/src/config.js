@@ -10,7 +10,7 @@ function bool(value, fallback = false) {
 }
 
 export const config = {
-  appName: String(process.env.APP_NAME || 'WeSeek').trim(),
+  appName: String(process.env.APP_NAME || 'ChatSeek').trim(),
   port: Number(process.env.PORT) || 8000,
   databaseUrl: String(process.env.DATABASE_URL || '').trim(),
   autoMigrate: bool(process.env.AUTO_MIGRATE, true),
