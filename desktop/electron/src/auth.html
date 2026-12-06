@@ -96,7 +96,7 @@
       <li><i>●</i><span>文件与聊天内容始终留在本机</span></li>
       <li><i>●</i><span>账号用于使用统计与问题反馈</span></li>
     </ul>
-    <div class="foot">v2.0.0 · Windows 桌面端</div>
+    <div class="foot"><span id="authVersion">v2.0.1</span> · Windows 桌面端</div>
   </aside>
 
   <main class="main">
@@ -164,6 +164,14 @@ const cloud = window.wxs && window.wxs.cloud
 const gate = window.wxs && window.wxs.auth
 const $ = (id) => document.getElementById(id)
 let busy = false
+
+// 版本号由主进程提供，避免以后发版又忘记改登录页
+if (window.wxs && window.wxs.version) {
+  window.wxs.version().then((v) => {
+    const el = $('authVersion')
+    if (el && v) el.textContent = `v${v}`
+  }).catch(() => {})
+}
 
 function setTab(name){
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === name))
