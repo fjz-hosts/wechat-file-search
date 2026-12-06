@@ -49,7 +49,7 @@ if ($releaseExists) {
 } else {
     $extra = @()
     if ($Draft) { $extra += "--draft" }
-    & gh release create $tag @files --repo $Repo --title "WeSeek $version" --notes $Notes @extra
+    & gh release create $tag @files --repo $Repo --title "ChatSeek $version" --notes $Notes @extra
 }
 $code = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
