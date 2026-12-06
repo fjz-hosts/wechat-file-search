@@ -16,10 +16,14 @@ const STARTUP_DELAY_MS = 2000
 const REPO = 'fjz-hosts/wechat-file-search'
 const GH = `https://github.com/${REPO}/releases/latest/download/`
 const UPDATE_FEEDS = [
-  `https://gh-proxy.com/${GH}`,
+  // 实测国内可用且较快的源放前面；gh-proxy.com 经常“能连上但几乎不走流量”，放最后兜底
+  `https://gh-proxy.org/${GH}`,
+  `https://ghproxy.imciel.com/${GH}`,
+  `https://ghfast.top/${GH}`,
   `https://hk.gh-proxy.com/${GH}`,
   `https://gh.monlor.com/${GH}`,
   GH,
+  `https://gh-proxy.com/${GH}`,
 ]
 
 class UpdateManager {
