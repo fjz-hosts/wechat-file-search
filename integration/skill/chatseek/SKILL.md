@@ -1,6 +1,7 @@
 ---
 name: chatseek
 description: 本机微信 / QQ 附件检索。查最近图片、文件、文档正文、图片 OCR、重复文件、清理与导出。索引与解密都在本机；默认直接读取正文 / OCR / 聊天内容，是否进入云端取决于所选模型。
+version: "1.1.0"
 ---
 
 # ChatSeek 本地检索技能
@@ -20,15 +21,12 @@ description: 本机微信 / QQ 附件检索。查最近图片、文件、文档�
 
 ## 一、先决条件与启动顺序
 
-优先使用 MCP 工具（名称以 `chatseek_` 开头）。如果当前环境没有 MCP，用 CLI 兜底：
+优先使用 MCP 工具（名称以 `chatseek_` 开头）。**如果当前客户端已经能看到 `chatseek_status` 等工具，直接跳过下面的 bootstrap，不要重复安装或改写配置。**
+
+只有当前环境没有 MCP 时，才用 CLI 兜底，并先跑技能自带脚本（会同步 MCP 服务、自检、可选静默安装）：
 
 ```powershell
 python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --cli <工具名> --args "<JSON>"
-```
-
-首次使用先跑技能自带脚本（会同步 MCP 服务、自检、可选静默安装）：
-
-```powershell
 powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" -Install
 ```
 

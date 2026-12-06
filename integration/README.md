@@ -111,6 +111,22 @@ DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而�
 
 `servers` 是整表替换：如果已经有别的 MCP server，必须一起写进同一个 `servers` 映射，不要再插第二个 `mcp-manager`。改完重启 DSH（或等它热加载）。
 
+#### 技能中心与 `/chatseek`
+
+MCP 注册只提供工具，不会自动让技能出现在 DSH 技能中心。把技能目录复制到用户技能根：
+
+```powershell
+Copy-Item -Recurse integration\skill\chatseek "$env:USERPROFILE\.dsh\skills\chatseek"
+```
+
+DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对话框输入：
+
+```text
+/chatseek 帮我查最近 30 天的图片
+```
+
+`/chatseek` 是 `dsh-tool-skill` 的用户显式技能手势，会把 `SKILL.md` 注入当前这一步，随后模型直接调用已注册的 `chatseek_*` MCP 工具。它不是另一套命令插件，也不需要再写命令注册代码。
+
 ---
 
 ## 三、工具清单
