@@ -64,11 +64,8 @@ CREATE INDEX IF NOT EXISTS idx_files_mtime ON files(mtime);
 CREATE INDEX IF NOT EXISTS idx_files_size ON files(size);
 CREATE INDEX IF NOT EXISTS idx_files_root ON files(root);
 CREATE INDEX IF NOT EXISTS idx_files_dup ON files(size, hash_head);
--- 平台维度的复合索引：界面几乎总是「当前平台 + 排序」，单列索引要回表过滤
-CREATE INDEX IF NOT EXISTS idx_files_pf_mtime ON files(platform, mtime DESC);
-CREATE INDEX IF NOT EXISTS idx_files_pf_cat_mtime ON files(platform, category, mtime DESC);
-CREATE INDEX IF NOT EXISTS idx_files_pf_size ON files(platform, size DESC);
-CREATE INDEX IF NOT EXISTS idx_files_conv ON files(platform, conv);
+-- 平台/会话索引不能在这里建：老库的 files 表还没有 platform/conv 列，
+-- 必须先由 _migrate() 补列，否则启动时报 "no such column: conv"
 
 CREATE TABLE IF NOT EXISTS texts (
     file_id INTEGER PRIMARY KEY,
