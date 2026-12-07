@@ -1148,25 +1148,33 @@ def remote_replace(device: str, rows: list[dict]) -> int:
         conn.close()
 
 
-def remote_search(q: str, limit: int = 20) -> list[dict]:
+def remote_search(q: str, limit: int = 20, platform: str = "") -> list[dict]:
     conn = connect()
     try:
         like = f"%{q}%"
-        rows = conn.execute(
-            "SELECT * FROM remote_files WHERE name LIKE ? OR conv LIKE ? ORDER BY mtime DESC LIMIT ?",
-            (like, like, limit),
-        ).fetchall()
+        sql = "SELECT * FROM remote_files WHERE (name LIKE ? OR conv LIKE ?)"
+        params: list[Any] = [like, like]
+        if platform:
+            sql += " AND platform = ?"
+            params.append(platform)
+        sql += " ORDER BY mtime DESC LIMIT ?"
+        params.append(limit)
+        rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()
 
 
-def remote_devices() -> list[dict]:
+def remote_devices(platform: str = "") -> list[dict]:
     conn = connect()
     try:
-        rows = conn.execute(
-            "SELECT device, COUNT(*) AS count, MAX(imported_at) AS imported_at FROM remote_files GROUP BY device"
-        ).fetchall()
+        sql = "SELECT device, COUNT(*) AS count, MAX(imported_at) AS imported_at FROM remote_files"
+        params: list[Any] = []
+        if platform:
+            sql += " WHERE platform = ?"
+            params.append(platform)
+        sql += " GROUP BY device"
+        rows = conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
     finally:
         conn.close()

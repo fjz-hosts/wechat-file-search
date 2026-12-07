@@ -578,7 +578,7 @@ class Api:
         # 其他设备导入的索引：只读，和本机结果合并展示，标明来源
         if parsed["q"] and page == 1:
             try:
-                remote = db.remote_search(parsed["q"], limit=8)
+                remote = db.remote_search(parsed["q"], limit=8, platform=platform)
             except Exception:
                 remote = []
             if remote:
@@ -1238,7 +1238,7 @@ class Api:
 
     # ------------------------------------------------------------ 跨设备索引
     def device_list(self) -> dict:
-        return {"ok": True, "items": db.remote_devices()}
+        return {"ok": True, "items": db.remote_devices(settings.current_platform())}
 
     def device_export(self, body: dict) -> dict:
         target = str(body.get("target") or "").strip()

@@ -27,6 +27,7 @@ const state = {
   chatSessions: [],
   chatCurrent: '',
   chatAccount: '',
+  chatPlatform: '',
   engine: '',
   conv: '',
   favOnly: false,
@@ -576,28 +577,74 @@ function resetPlatformCaches() {
   state.selected.clear()
   state.stats = null
   state.roots = []
+  state.engine = ''
+  state.facets = []
+  state.parsed = null
+  state.conv = ''
+  state.dupes = null
   state.chatLoaded = false
   state.chatSessions = []
   state.chatCurrent = ''
   state.chatAccount = ''
+  state.chatPlatform = ''
+  // «重复文件» 的角标是上一个平台的数字，先藏起来，进入页面时按新平台重算
+  const badge = $('#dupeBadge')
+  if (badge) {
+    badge.hidden = true
+    badge.textContent = '0'
+  }
 }
 
-async function switchPlatform(platform) {
-  if (!platform || platform === state.platform) return
-  const data = await api('/api/platform', { method: 'POST', body: JSON.stringify({ platform }) })
-  if (!data || data.ok === false) {
-    toast((data && data.message) || '切换平台失败', 'error')
+/** 当前视图的数据全部依赖平台：切换后按视图重新拉取，不能只清缓存不重渲染 */
+async function refreshPlatformView() {
+  if (state.view === 'search') {
+    await runSearch(true)
     return
   }
-  state.platform = data.platform || platform
-  resetPlatformCaches()
-  renderPlatform()
-  await Promise.all([loadRoots(), loadStats(), loadSettings()])
-  if (state.view === 'chat') loadChat(true)
-  toast(`已切换到 ${platformName()}，索引与设置各自独立`)
-  if (state.stats && !state.stats.total) {
-    toast(`还没有 ${platformName()} 索引，正在扫描…`, 'info')
-    startScan(false, true)
+  if (state.view === 'chat') {
+    await loadChat(true)
+    return
+  }
+  if (state.view === 'dupes') {
+    await Promise.all([loadDuplicates(), loadSimilarGroups(), loadCleanupLog()])
+    return
+  }
+  if (state.view === 'settings') {
+    renderSettings()
+    await Promise.all([loadCleanup(), loadCloud()])
+  }
+  // 概览已由 loadStats 刷新；其他视图进入时会因为缓存已清空而自动重拉
+}
+
+let platformSwitching = false
+
+async function switchPlatform(platform) {
+  if (!platform || platform === state.platform || platformSwitching) return
+  platformSwitching = true
+  try {
+    const data = await api('/api/platform', { method: 'POST', body: JSON.stringify({ platform }) })
+    if (!data || data.ok === false) {
+      toast((data && data.message) || '切换平台失败', 'error')
+      return
+    }
+    const next = data.platform || platform
+    if (next === state.platform) return
+    // 先把正在进行的 AI 回答停掉，避免旧平台的回复写进新平台的对话
+    resetAssistantForPlatform(next)
+    state.platform = next
+    resetPlatformCaches()
+    closeDetail()
+    closeSimilarPanel()
+    renderPlatform()
+    await Promise.all([loadRoots(), loadStats(), loadSettings()])
+    await refreshPlatformView()
+    toast(`已切换到 ${platformName()}，索引与设置各自独立`)
+    if (state.stats && !state.stats.total) {
+      toast(`还没有 ${platformName()} 索引，正在扫描…`, 'info')
+      startScan(false, true)
+    }
+  } finally {
+    platformSwitching = false
   }
 }
 
@@ -627,11 +674,14 @@ function setView(view, push = true) {
 
 /* ------------------------------------------------------------------ 概览 */
 async function loadStats() {
+  const requestPlatform = state.platform
   const data = await api('/api/stats')
   if (!data || data.ok === false) return
+  // 平台已经切走：旧请求晚到也不能覆盖新平台的统计
+  if (requestPlatform !== state.platform) return
   state.stats = data
   state.version = data.version || state.version
-  state.platform = data.platform || state.platform
+  // 平台只由左上角切换按钮决定：旧的「在途」stats 响应不能把界面拉回上一个平台
   if (data.platforms) {
     state.platforms = Object.fromEntries(data.platforms.map((item) => [item.key, item]))
   }
@@ -726,7 +776,9 @@ function renderRoots(roots) {
 }
 
 async function loadRecent() {
+  const requestPlatform = state.platform
   const data = await api('/api/search?size=7&sort=mtime_desc&page=1')
+  if (requestPlatform !== state.platform) return
   const box = $('#recentList')
   if (!data.items || !data.items.length) {
     box.innerHTML = `<div class="empty" style="padding:24px"><strong>暂无文件</strong><p>扫描${platformName()}数据目录后显示</p></div>`
@@ -771,7 +823,10 @@ async function runSearch(resetPage = true) {
   if (state.favOnly) params.set('fav', '1')
   if (state.groupConv) params.set('group', 'conv')
   if (state.conv) params.set('conv', state.conv)
+  const requestPlatform = state.platform
   const data = await api(`/api/search?${params.toString()}`)
+  // 平台已经切走：旧结果不能写进新平台的列表
+  if (requestPlatform !== state.platform) return
   if (!data || data.ok === false) {
     toast(data.message || '检索失败', 'error')
     return
@@ -1043,7 +1098,9 @@ async function copyPath(id) {
 
 /* ------------------------------------------------------------------ 详情 */
 async function openDetail(id) {
+  const requestPlatform = state.platform
   const data = await api(`/api/file?id=${id}`)
+  if (requestPlatform !== state.platform) return
   if (!data.ok) {
     toast(data.message || '文件不存在', 'error')
     return
@@ -1164,7 +1221,9 @@ async function chooseFile(options) {
 async function loadDeviceList() {
   const box = $('#deviceList')
   if (!box) return
+  const requestPlatform = state.platform
   const data = await api('/api/device/list')
+  if (requestPlatform !== state.platform) return
   const devices = (data && data.items) || []
   box.innerHTML = devices.length
     ? devices
@@ -1246,8 +1305,11 @@ async function exportFiles(ids) {
 
 /* ------------------------------------------------------------------ 重复文件 */
 async function loadDuplicates(verify = false) {
+  const requestPlatform = state.platform
   const data = await api(verify ? '/api/dupes/exact' : '/api/duplicates')
   if (!data.ok) return
+  // 平台已经切走：旧平台的重复文件不能写进新页面
+  if (requestPlatform !== state.platform) return
   state.dupes = data
   const verified = !!data.verified
   $('#dupeBadge').hidden = !data.group_count
@@ -1324,8 +1386,10 @@ async function cleanDupeGroups(groups) {
 }
 
 async function loadCleanup() {
+  const requestPlatform = state.platform
   const data = await api('/api/cleanup/summary')
   if (!data.ok) return
+  if (requestPlatform !== state.platform) return
   $('#zeroInfo').textContent = data.zero.count ? `${fmtNum(data.zero.count)} 个空文件，占不了空间但会让列表变乱` : '没有零字节文件'
   $('#oldInfo').textContent = data.old.count
     ? `${fmtNum(data.old.count)} 个，共 ${fmtSize(data.old.size)}（按修改时间判断）`
@@ -1342,7 +1406,9 @@ async function loadSimilarGroups() {
   const box = $('#similarList')
   if (!box) return
   box.innerHTML = `<p class="muted" style="padding:10px 0">正在比对画面指纹…</p>`
+  const requestPlatform = state.platform
   const data = await api('/api/dupes/similar')
+  if (requestPlatform !== state.platform) return
   if (!data || data.ok === false) {
     box.innerHTML = `<p class="muted">${esc((data && data.message) || '比对失败')}</p>`
     return
@@ -1475,7 +1541,9 @@ async function loadCleanupLog() {
 
 /* ------------------------------------------------------------------ 设置 */
 async function loadRoots() {
+  const requestPlatform = state.platform
   const data = await api('/api/roots')
+  if (requestPlatform !== state.platform) return
   state.roots = data.roots || []
   renderSettings()
 }
@@ -1646,10 +1714,25 @@ async function startScan(full = false, silent = false) {
 /* ------------------------------------------------------------------ 聊天记录 */
 async function loadChat(force = false) {
   if (force) state.chatLoaded = false
+  // 平台变了：右侧还留着上一个平台的会话内容，先彻底清空再连新平台
+  if (state.chatPlatform !== state.platform) {
+    state.chatCurrent = ''
+    state.chatAccount = ''
+    const head = $('#chatHead')
+    if (head) head.textContent = '选择左侧会话查看消息'
+    const msgs = $('#chatMsgs')
+    if (msgs) msgs.innerHTML = ''
+    const filter = $('#chatFilter')
+    if (filter) filter.value = ''
+  }
   $('#chatSub').textContent = '正在连接聊天库…'
+  const requestPlatform = state.platform
   const data = await api(force ? '/api/chat/sessions?r=1' : '/api/chat/sessions')
   if (!data) return
+  // 平台已经切走：旧会话不能覆盖新平台的列表
+  if (requestPlatform !== state.platform) return
   state.chatLoaded = true
+  state.chatPlatform = state.platform
   state.chatSessions = data.sessions || []
   state.chatAccount = data.account || ''
   const notice = $('#chatNotice')
@@ -1709,12 +1792,15 @@ function renderChatSessions() {
 }
 
 async function openChat(session, name = '') {
+  const requestPlatform = state.platform
   state.chatCurrent = session
   renderChatSessions()
   const label = name || session
   $('#chatHead').innerHTML = `<span>${esc(label)}</span>${session && session !== label ? `<span class="chat-head-sub">${esc(session)}</span>` : ''}`
   $('#chatMsgs').innerHTML = '<div class="chat-empty">正在读取消息…</div>'
   const data = await api(`/api/chat/messages?session=${encodeURIComponent(session)}`)
+  // 平台已经切走，或用户已经点了别的会话：旧消息不能落到当前窗口里
+  if (requestPlatform !== state.platform || state.chatCurrent !== session) return
   track('chat_view', { result: data && data.ok !== false ? 'ok' : 'fail' })
   const rows = (data && data.messages) || []
   if (!rows.length) {
@@ -1851,6 +1937,59 @@ function closeChangelog() {
 
 /* ------------------------------------------------------------------ 内置 AI 助手 */
 const ASSISTANT_STORE = 'chatseek.assistant.v1'
+let assistantRun = 0
+
+/** 助手对话按平台分开存：微信聊微信的文件，QQ 聊 QQ 的文件，互不串线 */
+function assistantStoreKey(platform = state.platform) {
+  return `${ASSISTANT_STORE}.${platform === 'qq' ? 'qq' : 'wechat'}`
+}
+
+/** 旧版只有一份共用的对话记录，默认归到微信；QQ 从空白开始 */
+function assistantMigrateLegacy() {
+  try {
+    const legacy = localStorage.getItem(ASSISTANT_STORE)
+    if (!legacy) return
+    const wechatKey = assistantStoreKey('wechat')
+    if (!localStorage.getItem(wechatKey)) localStorage.setItem(wechatKey, legacy)
+    localStorage.removeItem(ASSISTANT_STORE)
+  } catch {
+    /* 本地存储不可用就跳过 */
+  }
+}
+
+/** 切换平台：停掉正在生成的回答，把对话换成目标平台自己的那一份 */
+function resetAssistantForPlatform(platform = state.platform) {
+  assistantRun += 1
+  if (state.assistant.abort) {
+    try {
+      state.assistant.abort.abort()
+    } catch {
+      /* 已经结束的请求不用处理 */
+    }
+    state.assistant.abort = null
+  }
+  state.assistant.busy = false
+  state.assistant.pending = false
+  state.assistant.current = null
+  state.assistant.compactNote = ''
+  state.assistant.loaded = true
+  state.assistant.messages = assistantLoadMessages(platform)
+  renderAssistant()
+  const sendBtn = $('#assistantSend')
+  if (sendBtn) {
+    sendBtn.disabled = false
+    sendBtn.classList.remove('stop')
+    sendBtn.textContent = '发送'
+  }
+  const sub = $('#assistantSub')
+  if (sub) {
+    const label = platformName(platform)
+    sub.textContent = state.assistant.config && state.assistant.config.configured
+      ? `内置 Agent · ${label} 索引 · 当前模型 ${state.assistant.config.model}`
+      : `内置 Agent，直接用本机 ${label} 索引；只需要配置你自己的模型`
+  }
+}
+
 const ASSISTANT_PRESETS = {
   deepseek: { base_url: 'https://api.deepseek.com', model: 'deepseek-chat' },
   siliconflow: { base_url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
@@ -1991,9 +2130,15 @@ async function loadAssistantModels(showToast = false) {
   }
 }
 
-function assistantLoadMessages() {
+function assistantLoadMessages(platform = state.platform) {
   try {
-    const raw = JSON.parse(localStorage.getItem(ASSISTANT_STORE) || 'null')
+    const key = assistantStoreKey(platform)
+    let rawText = localStorage.getItem(key)
+    if (!rawText) {
+      assistantMigrateLegacy()
+      rawText = localStorage.getItem(key)
+    }
+    const raw = JSON.parse(rawText || 'null')
     const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.messages) ? raw.messages : [])
     state.assistant.summary = raw && !Array.isArray(raw) && typeof raw.summary === 'string' ? raw.summary : ''
     state.assistant.summaryUpTo = raw && !Array.isArray(raw) ? Math.max(0, Number(raw.summaryUpTo) || 0) : 0
@@ -2024,7 +2169,7 @@ function assistantSaveMessages() {
       // 被截掉的部分已经在摘要里了，游标跟着前移
       summaryUpTo: Math.max(0, Math.min(keep.length, (state.assistant.summaryUpTo || 0) - cut)),
     }
-    localStorage.setItem(ASSISTANT_STORE, JSON.stringify(payload))
+    localStorage.setItem(assistantStoreKey(), JSON.stringify(payload))
   } catch {
     /* 本地存储满了也不影响对话 */
   }
@@ -2124,7 +2269,9 @@ async function loadAssistantConfig() {
   const hint = $('#assistantKeyHint')
   if (hint) hint.textContent = data.has_key ? `已保存 Key：${data.key_masked}` : data.local ? '本机模型：API Key 可以留空' : '远程模型：需要填写 API Key'
   const sub = $('#assistantSub')
-  if (sub) sub.textContent = data.configured ? `内置 Agent · 当前模型 ${data.model}` : '内置 Agent，直接用本机索引；只需要配置你自己的模型'
+  if (sub) sub.textContent = data.configured
+    ? `内置 Agent · ${platformName()} 索引 · 当前模型 ${data.model}`
+    : `内置 Agent，直接用本机 ${platformName()} 索引；只需要配置你自己的模型`
   const notice = $('#assistantNotice')
   if (notice) {
     notice.hidden = Boolean(data.configured)
@@ -2243,6 +2390,7 @@ async function sendAssistant(presetText) {
     input.value = ''
     input.style.height = ''
   }
+  const runId = ++assistantRun
   state.assistant.messages.push({ role: 'user', content: text })
   state.assistant.busy = true
   state.assistant.pending = true
@@ -2277,6 +2425,7 @@ async function sendAssistant(presetText) {
   }
 
   const finish = (message) => {
+    if (runId !== assistantRun) return
     state.assistant.messages.push(message)
     state.assistant.current = null
   }
@@ -2323,6 +2472,7 @@ async function sendAssistant(presetText) {
       }
     }
   } catch (error) {
+    if (runId !== assistantRun) return
     if (error && error.name === 'AbortError') {
       finish({
         role: 'assistant',
@@ -2335,6 +2485,8 @@ async function sendAssistant(presetText) {
       finish({ role: 'assistant', content: error.message || '网络请求失败，请检查模型配置或稍后重试', error: true })
     }
   } finally {
+    // 切换平台会作废当前这轮回答，旧请求不再碰新平台的任何状态
+    if (runId !== assistantRun) return
     state.assistant.abort = null
     state.assistant.busy = false
     state.assistant.pending = false
