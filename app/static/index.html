@@ -26,6 +26,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
   <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18.5 14v5a1 1 0 0 1-1 1h-12a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1H10"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a1.5 1.5 0 0 1 1.5-1.5h5l2 2.5h7a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19.5H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5 9.5 17.5 20 6.5"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.6 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.8l5.9-.9z"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 9v5M12 17.2v.3"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></symbol>
@@ -59,6 +60,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <a class="nav-item" data-view="chat" href="#/chat"><svg><use href="#i-search"/></svg>聊天记录</a>
       <a class="nav-item" data-view="assistant" href="#/assistant"><svg><use href="#i-spark"/></svg>AI 助手</a>
       <a class="nav-item" data-view="dupes" href="#/dupes"><svg><use href="#i-layer"/></svg>重复文件<span class="nav-badge" id="dupeBadge" hidden>0</span></a>
+      <a class="nav-item" data-view="space" href="#/space"><svg><use href="#i-files"/></svg>空间与周期</a>
       <a class="nav-item" data-view="settings" href="#/settings"><svg><use href="#i-settings"/></svg>设置</a>
     </nav>
 
@@ -177,6 +179,8 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <div class="toolbar-right">
           <label class="date-field">从<input type="date" id="dateFrom" /></label>
           <label class="date-field">到<input type="date" id="dateTo" /></label>
+          <label class="switch-inline"><input type="checkbox" id="favOnly" />仅收藏</label>
+          <label class="switch-inline"><input type="checkbox" id="groupConv" />按会话</label>
           <select id="sortSelect" class="select" aria-label="排序">
             <option value="relevance">相关度</option>
             <option value="mtime_desc">时间（新→旧）</option>
@@ -187,11 +191,23 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         </div>
       </div>
 
+      <div class="search-hint muted">
+        支持直接写条件：<code>type:pdf</code> <code>size:&gt;50M</code> <code>after:2025-01</code> <code>会话:张三</code> <code>标签:合同</code>，可以和关键词一起用
+      </div>
+
+      <div class="conv-facets" id="convFacets" hidden></div>
+
       <div class="selection-bar" id="selectionBar" hidden>
         <span id="selectionText">已选择 0 个文件</span>
         <div class="grow"></div>
+        <select id="exportLayout" class="select sm" aria-label="导出方式">
+          <option value="flat">平铺导出</option>
+          <option value="conv">按会话分文件夹</option>
+          <option value="ym">按月份分文件夹</option>
+        </select>
+        <label class="switch-inline"><input type="checkbox" id="exportZip" />打包 ZIP</label>
         <button class="btn ghost sm" id="selectAllBtn">全选本页</button>
-        <button class="btn primary sm" id="exportBtn"><svg><use href="#i-download"/></svg>导出到文件夹</button>
+        <button class="btn primary sm" id="exportBtn"><svg><use href="#i-download"/></svg>导出</button>
         <button class="btn ghost sm" id="clearSelection">取消</button>
       </div>
 
@@ -221,6 +237,63 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
       <div class="dupe-summary" id="dupeSummary"></div>
       <div class="dupe-list" id="dupeList"></div>
+
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-head">
+          <h2>相似图片</h2>
+          <div class="grow"></div>
+          <button class="btn ghost sm" id="similarRefresh"><svg><use href="#i-refresh"/></svg>识别相似图片</button>
+        </div>
+        <p class="sub">按画面指纹（dHash）比对，能抓出被转发、压缩过的同一张图；字节不同也认得出。</p>
+        <div class="dupe-list" id="similarList"></div>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-head">
+          <h2>清理记录</h2>
+          <div class="grow"></div>
+          <span class="muted">删除先进隔离区，可逐条还原</span>
+        </div>
+        <div id="cleanupLog" class="mini-list"></div>
+      </div>
+    </section>
+
+    <!-- 空间与周期 -->
+    <section class="view" id="view-space">
+      <div class="view-head">
+        <div>
+          <h1>空间与周期</h1>
+          <p class="sub">哪些文件最占空间、哪些很久没打开、这段时间又收到了什么</p>
+        </div>
+        <div class="seg" id="summaryPeriod">
+          <button class="seg-btn" data-period="day">今天</button>
+          <button class="seg-btn active" data-period="week">本周</button>
+          <button class="seg-btn" data-period="month">本月</button>
+          <button class="seg-btn" data-period="year">今年</button>
+        </div>
+      </div>
+
+      <div class="stat-grid" id="spaceStats"></div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>磁盘占用</h2></div>
+        <div id="spaceDisks" class="mini-list"></div>
+      </div>
+
+      <div class="panel" style="margin-top:16px">
+        <div class="panel-head"><h2 id="summaryTitle">本周收到什么</h2></div>
+        <div id="summaryBox"></div>
+      </div>
+
+      <div class="panel" style="margin-top:16px">
+        <div class="panel-head"><h2>最占空间的文件</h2><span class="muted">前 50 个</span></div>
+        <div id="spaceLargest" class="mini-list"></div>
+      </div>
+
+      <div class="panel" style="margin-top:16px">
+        <div class="panel-head"><h2>半年没动过的文件</h2><span class="muted">按体积排序，可批量清理</span></div>
+        <div id="spaceStale" class="mini-list"></div>
+      </div>
     </section>
 
     <!-- 聊天记录 -->
@@ -280,6 +353,13 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
             <select id="assistantModelSelect" class="assistant-model-select" hidden></select>
           </label>
           <label>API Key <span class="assistant-optional" id="assistantKeyOptional">本机模型可留空</span><input id="assistantApiKey" type="password" spellcheck="false" placeholder="远程服务填 sk-…；本机模型留空" /></label>
+        </div>
+        <div class="assistant-context">
+          <div class="assistant-context-head">
+            <strong>长上下文（1M）</strong>
+            <label class="switch-inline"><input type="checkbox" id="assistantLongContext" />开启</label>
+          </div>
+          <p id="assistantContextHint">按模型能力自动判断；开启后支持 1M 上下文的模型会吃满，关闭则按 128K 走。</p>
         </div>
         <div class="assistant-config-actions">
           <span class="muted" id="assistantKeyHint">—</span>
@@ -365,6 +445,13 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         </div>
         <div class="setting-row">
           <div>
+            <strong>后台常驻索引</strong>
+            <p>微信 / QQ 来新文件时自动补进索引，不用手动点扫描</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="autoIndex" /><span></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
             <strong>索引与缓存位置</strong>
             <p id="homePath">—</p>
           </div>
@@ -377,6 +464,36 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           </div>
           <button class="btn ghost sm" id="fullRescanBtn">重建索引</button>
         </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>跨设备与同步</h2></div>
+        <p class="panel-desc">只交换索引元数据（文件名、大小、时间、所属会话）和收藏标签，不包含正文、图片和原始文件。</p>
+        <div class="setting-row">
+          <div>
+            <strong>导出本机索引</strong>
+            <p>生成一个快照文件，换机或重装后导入即可找回原来的检索结果</p>
+          </div>
+          <button class="btn ghost sm" id="deviceExportBtn">导出快照</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>导入其他设备的索引</strong>
+            <p>合并后单独标记来源设备，只读展示，不会改动本机文件</p>
+          </div>
+          <button class="btn ghost sm" id="deviceImportBtn">导入快照</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <strong>收藏与标签</strong>
+            <p id="marksInfo">导出后可在另一台电脑导入，按文件名 + 大小 + 时间匹配</p>
+          </div>
+          <div class="row-actions">
+            <button class="btn ghost sm" id="marksExportBtn">导出</button>
+            <button class="btn ghost sm" id="marksImportBtn">导入</button>
+          </div>
+        </div>
+        <div class="mini-list" id="deviceList"></div>
       </div>
 
       <div class="panel">
@@ -613,6 +730,16 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <h3>正文摘录</h3>
     <div class="excerpt" id="detailExcerpt">—</div>
   </div>
+</aside>
+
+<aside class="detail" id="similarPanel" hidden>
+  <div class="detail-head">
+    <span class="detail-kind">相似图片</span>
+    <button class="icon-btn" id="closeSimilar" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <h2 class="detail-name" id="similarName">—</h2>
+  <p class="sub" id="similarHint">按画面指纹比对，距离越小越像</p>
+  <div class="mini-list" id="similarItems"></div>
 </aside>
 
 <div class="toasts" id="toasts"></div>

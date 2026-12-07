@@ -34,6 +34,11 @@ def _writable(path: Path) -> bool:
 _HOME: Path | None = None
 
 
+def _looks_used(path: Path) -> bool:
+    """目录里已经有索引或配置，说明这是用户真正在用的一份数据。"""
+    return (path / "index.db").is_file() or (path / "config.json").is_file()
+
+
 def home_dir() -> Path:
     """业务数据根目录（索引 / 缓存 / 配置 / 日志）。"""
     global _HOME
@@ -44,8 +49,21 @@ def home_dir() -> Path:
     candidates: list[Path] = []
     if override:
         candidates.append(Path(override))
-    candidates.append(app_dir() / "data")
+
     local = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or str(Path.home())
+    roaming = os.environ.get("APPDATA") or ""
+    # 桌面版把数据放在 %APPDATA%\ChatSeek\data。被 MCP / 命令行直接拉起、没有
+    # WXS_HOME 时也要能认到同一份数据，否则会出现「换了个入口，Key 和索引都不见了」
+    desktop_home = Path(roaming) / APP_DIR_NAME / "data" if roaming else None
+
+    if getattr(sys, "frozen", False):
+        if desktop_home is not None and _looks_used(desktop_home):
+            candidates.append(desktop_home)
+        candidates.append(app_dir() / "data")
+    else:
+        candidates.append(app_dir() / "data")
+        if desktop_home is not None and _looks_used(desktop_home):
+            candidates.append(desktop_home)
     candidates.append(Path(local) / APP_DIR_NAME / "data")
 
     for candidate in candidates:

@@ -26,6 +26,8 @@ if (-not (Test-Path $latest)) { throw "找不到更新清单：$latest（electro
 $files = @($setup, $latest)
 $blockmap = "$setup.blockmap"
 if (Test-Path $blockmap) { $files += $blockmap }
+$sig = "$latest.sig"
+if (Test-Path $sig) { $files += $sig }
 
 if (-not $Notes) {
     $Notes = @"

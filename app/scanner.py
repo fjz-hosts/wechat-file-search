@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import os
 import threading
 import time
@@ -154,6 +155,7 @@ class ScanJob:
 
             total = len(entries)
             self._patch(stage="index", total=total, done=0, message=f"共 {total} 个文件，开始建立索引")
+            self._labels = self._conv_labels(platform_key)
             scanned_roots = {os.path.normcase(r["path"]) for r in roots}
             seen: set[str] = set()
 
@@ -203,6 +205,44 @@ class ScanJob:
         finally:
             conn.close()
 
+    def _conv_labels(self, platform_key: str) -> dict[str, str]:
+        """会话目录哈希 → 可读名字。聊天库可用时映射一次并缓存 12 小时。"""
+        if platform_key != "wechat":
+            return {}
+        cache_key = "conv_labels:wechat"
+        cached = ""
+        try:
+            cached = db.get_meta(cache_key, "")
+        except Exception:
+            cached = ""
+        if cached:
+            try:
+                data = json.loads(cached)
+                stamp = float(data.get("ts") or 0)
+                if time.time() - stamp < 12 * 3600 and isinstance(data.get("map"), dict):
+                    return {str(k): str(v) for k, v in data["map"].items()}
+            except Exception:
+                pass
+        labels: dict[str, str] = {}
+        try:
+            from . import chat
+
+            if chat.connect().get("ok"):
+                for session in chat.sessions() or []:
+                    username = str(session.get("username") or "").strip()
+                    if not username:
+                        continue
+                    name = str(session.get("name") or username)
+                    labels[hashlib.md5(username.encode("utf-8")).hexdigest()] = name
+        except Exception:
+            labels = {}
+        if labels:
+            try:
+                db.set_meta(cache_key, json.dumps({"ts": time.time(), "map": labels}, ensure_ascii=False))
+            except Exception:
+                pass
+        return labels
+
     def _index_one(self, conn, meta: dict, seen: set[str], full: bool, platform_key: str) -> None:
         path = meta["path"]
         key = os.path.normcase(path)
@@ -230,11 +270,15 @@ class ScanJob:
         if meta["category"] == "文档":
             body, state = extract(path, size)
 
+        conv = str(meta.get("conv") or "")
+        labels = getattr(self, "_labels", None) or {}
+        conv_label = labels.get(conv, "") if conv else ""
+
         with _WRITE_LOCK:
             if row is None:
                 cur = conn.execute(
-                    """INSERT INTO files(path, root, account, platform, category, ext, name, size, mtime, ym, hash_head, thumb, cover, text_state, text_len, seen_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    """INSERT INTO files(path, root, account, platform, category, ext, name, size, mtime, ym, hash_head, thumb, cover, text_state, text_len, seen_at, conv, conv_label)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         path,
                         meta["root"],
@@ -252,6 +296,8 @@ class ScanJob:
                         state,
                         len(body),
                         time.time(),
+                        conv,
+                        conv_label,
                     ),
                 )
                 file_id = cur.lastrowid
@@ -260,7 +306,7 @@ class ScanJob:
                 file_id = row["id"]
                 conn.execute(
                     """UPDATE files SET root=?, account=?, platform=?, category=?, ext=?, name=?, size=?, mtime=?, ym=?,
-                       hash_head=?, thumb=?, cover=?, text_state=?, text_len=?, seen_at=? WHERE id=?""",
+                       hash_head=?, thumb=?, cover=?, text_state=?, text_len=?, seen_at=?, conv=?, conv_label=? WHERE id=?""",
                     (
                         meta["root"],
                         meta["account"],
@@ -277,6 +323,8 @@ class ScanJob:
                         state,
                         len(body),
                         time.time(),
+                        conv,
+                        conv_label,
                         file_id,
                     ),
                 )

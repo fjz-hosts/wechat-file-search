@@ -181,12 +181,46 @@ def _save_jpeg(data: bytes, target: Path, max_width: int = 0) -> tuple[int, int]
         return width, height
 
 
+def _record_thumb(file_id: int) -> None:
+    """缩略图落盘后写回索引，并顺手算一次感知哈希（供相似图去重用）。"""
+    target = thumb_path(file_id)
+    try:
+        db.set_thumb(file_id, str(target))
+    except Exception:
+        pass
+    try:
+        from . import phash
+
+        value = phash.hash_file(target)
+        if value:
+            db.set_phash(file_id, value)
+    except Exception:
+        pass
+
+
+def _record_cover(file_id: int) -> None:
+    target = cover_path(file_id)
+    try:
+        db.set_thumb(file_id, cover=str(target))
+    except Exception:
+        pass
+    try:
+        from . import phash
+
+        value = phash.hash_file(target)
+        if value:
+            db.set_phash(file_id, value)
+    except Exception:
+        pass
+
+
 def process_image(file_id: int, path: Path, aes_key: bytes | None, do_ocr: bool) -> tuple[str, str, int, int]:
     """返回 (状态, OCR 文本, 宽, 高)。"""
     data = path.read_bytes()
     image, _ext = imagecrypt.decode(data, aes_key)
     width, height = _save_jpeg(image, full_path(file_id))
     _save_jpeg(image, thumb_path(file_id), max_width=560)
+    _record_thumb(file_id)
     text = ocr_image(full_path(file_id)) if do_ocr else ""
     return "ok", text, width, height
 
@@ -195,6 +229,7 @@ def process_image_bytes(file_id: int, image: bytes, do_ocr: bool) -> tuple[str, 
     """解密后的图片字节直接落盘；媒体组件会返回 JPEG/PNG 等标准格式。"""
     width, height = _save_jpeg(image, full_path(file_id))
     _save_jpeg(image, thumb_path(file_id), max_width=560)
+    _record_thumb(file_id)
     text = ocr_image(full_path(file_id)) if do_ocr else ""
     return "ok", text, width, height
 
@@ -288,10 +323,12 @@ def process_video(file_id: int, path: Path) -> str:
         except Exception:
             pass
         if target.exists() and target.stat().st_size > 0:
+            _record_cover(file_id)
             return "ok"
     # 没有 ffmpeg（或抽帧失败）：用 Windows 自带缩略图，任何机器都能出图
     try:
         if _video_cover_by_shell(path, target):
+            _record_cover(file_id)
             return "ok"
     except Exception:
         pass

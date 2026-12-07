@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WeSeek · 宣传片</title>
+<style>
+  :root{
+    --bg:#05070C; --ink:#EEF2FA; --dim:#8A93A8; --line:rgba(255,255,255,.09);
+    --g1:#2BD97B; --g2:#35D2FF; --card:rgba(255,255,255,.045);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1920px;height:1080px;overflow:hidden;background:var(--bg)}
+  body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;color:var(--ink);
+    -webkit-font-smoothing:antialiased}
+  #stage{position:fixed;inset:0;overflow:hidden}
+
+  /* 背景 */
+  .bg i{position:absolute;border-radius:50%;filter:blur(120px)}
+  .g1{width:1100px;height:1100px;left:-320px;top:-420px;background:radial-gradient(circle,rgba(43,217,123,.30),transparent 70%)}
+  .g2{width:1000px;height:1000px;right:-380px;top:60px;background:radial-gradient(circle,rgba(53,210,255,.20),transparent 70%)}
+  .grid{position:absolute;inset:0;opacity:.55;
+    background-image:linear-gradient(rgba(255,255,255,.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.03) 1px,transparent 1px);
+    background-size:72px 72px;
+    -webkit-mask-image:radial-gradient(ellipse 80% 70% at 50% 42%,#000 30%,transparent 88%)}
+  .vign{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,transparent 40%,rgba(0,0,0,.62) 100%)}
+
+  /* 常驻外框 */
+  #chrome{position:absolute;inset:0;z-index:60;pointer-events:none}
+  .brand{position:absolute;left:76px;top:50px;display:flex;align-items:center;gap:12px;
+    font-size:17px;letter-spacing:3px;color:#77809A;font-weight:700}
+  .brand .bdot{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--g1),var(--g2))}
+  .prog{position:absolute;left:0;bottom:0;height:4px;background:linear-gradient(90deg,var(--g1),var(--g2));width:0}
+  .ptime{position:absolute;right:76px;bottom:34px;font-size:15px;letter-spacing:1px;color:#4B5468}
+
+  .scene{position:absolute;inset:0;z-index:10;opacity:0;visibility:hidden}
+  .kick{font-size:19px;letter-spacing:3px;color:#7C86A0;font-weight:700}
+  h1{font-size:96px;line-height:1.1;font-weight:800;letter-spacing:-2px}
+  h2{font-size:58px;line-height:1.24;font-weight:800;letter-spacing:-1px}
+  .lead{font-size:27px;line-height:1.6;color:#A8B1C6}
+  .grad{background:linear-gradient(96deg,#7DEFB4,#3FD8B0 45%,#59D2FF);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .chip{display:inline-flex;align-items:center;gap:9px;padding:11px 20px;border-radius:999px;
+    background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);font-size:20px;color:#C3CCDF}
+  .chip .d{width:7px;height:7px;border-radius:50%;background:var(--g1)}
+
+  /* 应用窗口 */
+  .win{position:absolute;border-radius:18px;overflow:hidden;background:#fff;
+    box-shadow:0 46px 110px rgba(0,0,0,.62),0 0 0 1px rgba(255,255,255,.10)}
+  .win .bar{height:44px;background:#F5F6F8;display:flex;align-items:center;gap:7px;padding:0 18px;
+    border-bottom:1px solid #E6E8EE}
+  .win .bar i{width:11px;height:11px;border-radius:50%;background:#D3D7E0;display:block}
+  .win .bar em{margin-left:auto;font-style:normal;font-size:14px;color:#9AA2B2;letter-spacing:.5px}
+  .win img{display:block;width:100%;height:auto}
+
+  .floatchip{position:absolute;display:inline-flex;align-items:center;gap:10px;padding:14px 22px;
+    border-radius:14px;background:rgba(9,14,20,.86);border:1px solid rgba(43,217,123,.35);
+    font-size:24px;font-weight:700;color:#DFF8EA;box-shadow:0 22px 60px rgba(0,0,0,.55);white-space:nowrap}
+  .floatchip span{color:#7DEFB4}
+
+  /* ---------- 01 开场 ---------- */
+  #s-title .tl{position:absolute;left:96px;top:196px;width:760px}
+  #s-title h1{margin-top:26px;font-size:100px}
+  #s-title .sub{font-size:26px;color:#A9B2C7;margin-top:30px;line-height:1.55}
+  #s-title .chips{display:flex;gap:12px;margin-top:40px}
+  #s-title .w{left:900px;top:242px;width:900px}
+
+  /* ---------- 02 痛点 ---------- */
+  #s-pain .head{position:absolute;left:96px;top:112px}
+  #s-pain h2{margin-top:16px}
+  .pcard{position:absolute;top:372px;width:492px;height:360px;border-radius:20px;
+    background:linear-gradient(170deg,rgba(255,255,255,.075),rgba(255,255,255,.03));
+    border:1px solid rgba(255,255,255,.10);padding:38px 34px}
+  .pcard .ic{width:56px;height:56px;border-radius:14px;background:rgba(43,217,123,.14);
+    display:flex;align-items:center;justify-content:center;color:#7DEFB4}
+  .pcard .ic svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:1.9;
+    stroke-linecap:round;stroke-linejoin:round}
+  .pcard h3{font-size:32px;margin-top:26px;font-weight:800;letter-spacing:-.5px}
+  .pcard p{font-size:21px;line-height:1.62;color:#9AA3B8;margin-top:14px}
+  .pcard .tag{position:absolute;left:34px;bottom:34px;font-size:16px;color:#69728A;letter-spacing:1px}
+  #pc0{left:96px}#pc1{left:618px}#pc2{left:1140px}
+  #s-pain .concl{position:absolute;left:96px;top:812px;font-size:30px;color:#C8D2E4;width:1600px}
+  #s-pain .concl b{color:#7DEFB4}
+
+  /* ---------- 03 登录门禁 ---------- */
+  #s-account .w{left:96px;top:150px;width:1000px}
+  #s-account .rt{position:absolute;left:1188px;top:236px;width:640px}
+  #s-account .dlist li{font-size:23px;margin-bottom:24px;line-height:1.5}
+
+  /* ---------- 04 定位 ---------- */
+  #s-what .w{left:76px;top:150px;width:1010px}
+  #s-what .rt{position:absolute;left:1156px;top:150px;width:700px}
+  .bignum{margin-top:34px}
+  .bignum b{display:block;font-size:84px;font-weight:800;letter-spacing:-3px;
+    background:linear-gradient(96deg,#A9F3CE,#4FDCB2 60%,#5FD3FF);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .bignum span{display:block;font-size:20px;color:#8B94AA;margin-top:2px;letter-spacing:.5px}
+
+  /* ---------- 04 探测 ---------- */
+  #s-detect .head{position:absolute;left:96px;top:112px}
+  .flow{position:absolute;left:96px;top:392px;width:1728px;height:250px}
+  .flow .line{position:absolute;left:56px;top:56px;height:2px;background:linear-gradient(90deg,rgba(43,217,123,.65),rgba(53,210,255,.25));
+    width:0}
+  .node{position:absolute;top:0;width:340px}
+  .node .dot{width:114px;height:114px;border-radius:28px;background:rgba(255,255,255,.05);
+    border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;
+    font-size:34px;font-weight:800;color:#8D97AE}
+  .node.on .dot{background:linear-gradient(160deg,rgba(43,217,123,.28),rgba(53,210,255,.12));
+    border-color:rgba(43,217,123,.6);color:#E9FFF3;box-shadow:0 0 60px rgba(43,217,123,.28)}
+  .node h3{font-size:27px;margin-top:24px;font-weight:800;color:#6F7893}
+  .node.on h3{color:#F0F5FF}
+  .node p{font-size:19px;color:#5F6880;margin-top:8px;line-height:1.5}
+  .node.on p{color:#98A2B8}
+  #s-detect .note{position:absolute;left:96px;top:762px;font-size:26px;color:#A9B2C7}
+  #s-detect .note b{color:#7DEFB4}
+
+  /* ---------- 05 检索 ---------- */
+  #s-search .w{left:420px;top:110px;width:1110px}
+  #s-search .chip1{left:1010px;top:660px}
+  #s-search .chip2{left:96px;top:862px}
+  #s-search .scan{position:absolute;left:440px;top:200px;width:1070px;height:64px;opacity:0;
+    background:linear-gradient(180deg,rgba(43,217,123,0),rgba(43,217,123,.22),rgba(43,217,123,0));
+    box-shadow:0 0 40px rgba(43,217,123,.18)}
+
+  /* ---------- 06 详情 ---------- */
+  #s-detail .w{left:846px;top:120px;width:1000px}
+  #s-detail .lt{position:absolute;left:96px;top:210px;width:700px}
+  .dlist{margin-top:36px}
+  .dlist li{list-style:none;display:flex;gap:14px;align-items:flex-start;font-size:24px;
+    color:#C1CADD;margin-bottom:26px}
+  .dlist li b{color:#7DEFB4;font-size:22px}
+
+  /* ---------- 07 图片 ---------- */
+  #s-media .head{position:absolute;left:96px;top:104px}
+  #s-media .w1{left:96px;top:252px;width:800px}
+  #s-media .w2{left:758px;top:392px;width:772px}
+  #s-media .chip1{left:906px;top:266px}
+  #s-media .chip2{left:148px;top:824px}
+
+  /* ---------- 08 重复 ---------- */
+  #s-dupes .w{left:392px;top:126px;width:1136px}
+  #s-dupes .stat{position:absolute;left:96px;top:300px;width:520px}
+  #s-dupes .stat b{display:block;font-size:110px;font-weight:800;letter-spacing:-4px;
+    background:linear-gradient(96deg,#FFD36E,#FFB03A);-webkit-background-clip:text;background-clip:text;color:transparent}
+  #s-dupes .stat span{font-size:22px;color:#8B94AA}
+  #s-dupes .stat2{position:absolute;left:96px;top:620px;width:520px}
+  #s-dupes .stat2 b{display:block;font-size:76px;font-weight:800;letter-spacing:-2px;color:#DFF8EA}
+  #s-dupes .stat2 span{font-size:22px;color:#8B94AA}
+
+  /* ---------- 09 隐私 ---------- */
+  #s-privacy .head{position:absolute;left:96px;top:112px}
+  .plist{position:absolute;left:96px;top:340px;width:1040px}
+  .plist li{list-style:none;display:flex;align-items:center;gap:20px;font-size:26px;color:#AEB7CA;
+    padding:20px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+  .plist li .ck{width:34px;height:34px;border-radius:10px;background:rgba(43,217,123,.16);
+    color:#7DEFB4;display:flex;align-items:center;justify-content:center;font-size:19px;flex:none}
+  .boundary{position:absolute;right:150px;top:316px;width:520px;height:520px;
+    border:2px dashed rgba(43,217,123,.35);border-radius:50%;display:flex;align-items:center;
+    justify-content:center;flex-direction:column;gap:10px}
+  .boundary .in{font-size:22px;color:#7DEFB4;letter-spacing:2px}
+  .boundary .core{font-size:40px;font-weight:800}
+  .boundary .out{position:absolute;bottom:-46px;font-size:20px;color:#6C7589}
+
+  /* ---------- 10 结尾 ---------- */
+  #s-end .wrap{position:absolute;left:0;top:150px;width:1920px;display:flex;flex-direction:column;
+    align-items:center}
+  #s-end .logo{width:112px;height:112px;border-radius:28px;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+  #s-end .logo img{width:100%;height:100%;object-fit:cover;display:block}
+  #s-end h1{font-size:76px;margin-top:26px;letter-spacing:-2px}
+  #s-end .sub{font-size:26px;color:#9BA4B9;margin-top:16px}
+  #s-end .chips{display:flex;gap:14px;margin-top:44px}
+  #s-end .line{font-size:24px;color:#8B94AA;margin-top:56px}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="bg"><i class="g1"></i><i class="g2"></i></div>
+  <div class="grid"></div>
+  <div class="vign"></div>
+
+  <div id="chrome">
+    <div class="brand"><span class="bdot"></span>WeSeek</div>
+    <div class="prog" id="prog"></div>
+    <div class="ptime" id="ptime">00:00</div>
+  </div>
+
+  <!-- 01 开场 -->
+  <section class="scene" id="s-title">
+    <div class="tl">
+      <div class="kick" id="t-kick">本地微信附件检索</div>
+      <h1><span id="t-l1">微信里的文件</span><br><span class="grad" id="t-l2">找不到了</span></h1>
+      <p class="sub" id="t-sub">一个纯本地、只读的附件索引：把聊天里收到的文档、图片、视频，变成能搜到的结果。</p>
+      <div class="chips" id="t-chips">
+        <span class="chip"><span class="d"></span>不上传</span>
+        <span class="chip">不改动原文件</span>
+        <span class="chip">微信 4.x / 3.x</span>
+      </div>
+    </div>
+    <div class="win w" id="t-win">
+      <div class="bar"><i></i><i></i><i></i><em>WeSeek v1.4.3</em></div>
+      <img src="assets/shots/01-overview.png" alt="">
+    </div>
+  </section>
+
+  <!-- 02 痛点 -->
+  <section class="scene" id="s-pain">
+    <div class="head">
+      <div class="kick">为什么找不到</div>
+      <h2>文件在硬盘上，<span class="grad">却找不到</span></h2>
+    </div>
+    <div class="pcard" id="pc0">
+      <div class="ic"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 11h17"/></svg></div>
+      <h3>目录分散</h3>
+      <p>每个账号、每个月、每类附件，都存在不同的目录里，靠手点翻不动。</p>
+      <div class="tag">msg / file · attach · video</div>
+    </div>
+    <div class="pcard" id="pc1">
+      <div class="ic"><svg viewBox="0 0 24 24"><path d="M7 3h7l4.5 4.5V21H7z"/><path d="M14 3v4.5h4.5"/><path d="M10 13.5h4"/></svg></div>
+      <h3>文件名随意</h3>
+      <p>对方发来时叫什么就是什么，图片还会被存成 .dat，连预览都打不开。</p>
+      <div class="tag">IMG_20261… · 未命名(3)</div>
+    </div>
+    <div class="pcard" id="pc2">
+      <div class="ic"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></div>
+      <h3>只搜聊天</h3>
+      <p>微信自带搜索只认聊天记录的文字，不认附件名，更不认文档正文。</p>
+      <div class="tag">搜不到正文里的那句话</div>
+    </div>
+    <div class="concl" id="p-concl">WeSeek 只做一件事：把散落的附件<b>变成可检索的索引</b>。</div>
+  </section>
+
+  <!-- 03 登录门禁 -->
+  <section class="scene" id="s-account">
+    <div class="win w" id="a-win">
+      <div class="bar"><i></i><i></i><i></i><em>WeSeek · 登录</em></div>
+      <img src="assets/shots/10-login.png" alt="">
+    </div>
+    <div class="rt">
+      <div class="kick">首次使用</div>
+      <h2 style="margin-top:14px;font-size:52px">先注册，<span class="grad">再检索</span></h2>
+      <ul class="dlist" id="a-list">
+        <li><b>▸</b><div>邮箱 + 验证码注册，用户名或邮箱登录</div></li>
+        <li><b>▸</b><div>登录成功后才加载本机索引</div></li>
+        <li><b>▸</b><div>退出登录立即回到门禁，未登录不可用</div></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 04 定位 -->
+  <section class="scene" id="s-what">
+    <div class="win w" id="w-win">
+      <div class="bar"><i></i><i></i><i></i><em>概览 · 本机索引</em></div>
+      <img src="assets/shots/01-overview.png" alt="">
+    </div>
+    <div class="rt">
+      <div class="kick">它是什么</div>
+      <h2 style="margin-top:14px;font-size:52px">纯本地只读索引器</h2>
+      <div class="bignum"><b id="n1">0</b><span>个附件已入库</span></div>
+      <div class="bignum"><b id="n2">0</b><span>GB 原始文件</span></div>
+      <div class="bignum"><b id="n3">0</b><span>份文档可全文检索</span></div>
+    </div>
+  </section>
+
+  <!-- 04 探测 -->
+  <section class="scene" id="s-detect">
+    <div class="head">
+      <div class="kick">数据从哪来</div>
+      <h2>四级探测，<span class="grad">不用你找目录</span></h2>
+    </div>
+    <div class="flow">
+      <div class="line" id="d-line"></div>
+      <div class="node" id="d0" style="left:0">
+        <div class="dot">01</div><h3>手动添加</h3><p>你指定过的路径，优先级最高</p>
+      </div>
+      <div class="node" id="d1" style="left:444px">
+        <div class="dot">02</div><h3>微信配置</h3><p>读本机微信的账号与存储配置</p>
+      </div>
+      <div class="node" id="d2" style="left:888px">
+        <div class="dot">03</div><h3>文档目录</h3><p>系统文档里的微信接收文件夹</p>
+      </div>
+      <div class="node" id="d3" style="left:1332px">
+        <div class="dot">04</div><h3>各盘符</h3><p>常见安装位置逐个确认一遍</p>
+      </div>
+    </div>
+    <div class="note" id="d-note">实测：微信 4.x 的目录<b>一秒识别</b>，多账号、多盘符同时入库。</div>
+  </section>
+
+  <!-- 05 检索 -->
+  <section class="scene" id="s-search">
+    <div class="win w" id="q-win">
+      <div class="bar"><i></i><i></i><i></i><em>文件检索 · 全文索引</em></div>
+      <img src="assets/shots/02-search.png" alt="">
+    </div>
+    <div class="floatchip chip1" id="q-c1"><span>25</span> 个结果 · 文件名 + 正文</div>
+    <div class="floatchip chip2" id="q-c2">中文单字 + 二元组 · <span>FTS5</span></div>
+    <div class="scan" id="q-scan"></div>
+  </section>
+
+  <!-- 06 详情 -->
+  <section class="scene" id="s-detail">
+    <div class="win w" id="x-win">
+      <div class="bar"><i></i><i></i><i></i><em>详情 · 正文命中</em></div>
+      <img src="assets/shots/06-detail.png" alt="">
+    </div>
+    <div class="lt">
+      <div class="kick">点开一条</div>
+      <h2 style="margin-top:14px;font-size:50px">正文里的那句话<br>也能对上</h2>
+      <ul class="dlist" id="x-list">
+        <li><b>▸</b><div>显示命中的正文片段，这份文档索引了 2,244 字</div></li>
+        <li><b>▸</b><div>打开、定位、复制路径，一键完成</div></li>
+        <li><b>▸</b><div>勾选多条，批量导出到指定文件夹</div></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 07 图片 -->
+  <section class="scene" id="s-media">
+    <div class="head" id="m-head"><div class="kick">图片与视频</div><h2>先解密，再识别</h2></div>
+    <div class="win w1" id="m-win1">
+      <div class="bar"><i></i><i></i><i></i><em>只看图片 · 已解密</em></div>
+      <img src="assets/shots/03-images.png" alt="">
+    </div>
+    <div class="win w2" id="m-win2">
+      <div class="bar"><i></i><i></i><i></i><em>设置 · 图片与视频</em></div>
+      <img src="assets/shots/05-settings.png" alt="">
+    </div>
+    <div class="floatchip chip1" id="m-c1">dat 解密 · <span>V2 / V1 / XOR</span></div>
+    <div class="floatchip chip2" id="m-c2">离线 OCR · <span>Windows 本地识别</span></div>
+  </section>
+
+  <!-- 08 重复 -->
+  <section class="scene" id="s-dupes">
+    <div class="stat">
+      <b id="p-50">0</b><span>组重复文件</span>
+    </div>
+    <div class="stat2">
+      <b id="p-33">0</b><span>可释放空间（MB）</span>
+    </div>
+    <div class="win w" id="p-win">
+      <div class="bar"><i></i><i></i><i></i><em>重复文件 · 大小 + 前 1MB 指纹</em></div>
+      <img src="assets/shots/04-dupes.png" alt="">
+    </div>
+  </section>
+
+  <!-- 09 隐私 -->
+  <section class="scene" id="s-privacy">
+    <div class="head">
+      <div class="kick">边界</div>
+      <h2>数据不出这台电脑</h2>
+    </div>
+    <ul class="plist" id="pv-list">
+      <li><span class="ck">✓</span>只读访问微信目录，不修改、不移动、不删除</li>
+      <li><span class="ck">✓</span>登录与检查更新需要联网，索引过程不联网</li>
+      <li><span class="ck">✓</span>不上传文件、文件名、搜索词与聊天内容</li>
+      <li><span class="ck">✓</span>聊天库解密只在内存与临时目录进行</li>
+      <li><span class="ck">✓</span>删掉索引目录，回到安装前的状态</li>
+    </ul>
+    <div class="boundary" id="pv-bd">
+      <div class="in">LOCAL ONLY</div>
+      <div class="core">本机</div>
+      <div class="out">联网：登录与检查更新</div>
+    </div>
+  </section>
+
+  <!-- 10 结尾 -->
+  <section class="scene" id="s-end">
+    <div class="wrap">
+      <div class="logo" id="e-logo"><img src="assets/app.png" alt=""></div>
+      <h1 id="e-h">WeSeek</h1>
+      <div class="sub" id="e-sub">微信附件与聊天记录的本地检索工具</div>
+      <div class="chips" id="e-chips">
+        <span class="chip"><span class="d"></span>Windows 桌面端</span>
+        <span class="chip">GitHub Releases</span>
+        <span class="chip">镜像加速更新</span>
+      </div>
+      <div class="line" id="e-line">下载链接见简介与置顶评论 · v1.4.3</div>
+    </div>
+  </section>
+</div>
+<script src="timeline.js"></script>
+<script src="scene.js"></script>
+</body>
+</html>

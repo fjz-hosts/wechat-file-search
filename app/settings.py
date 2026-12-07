@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,8 @@ DEFAULTS: dict[str, Any] = {
     "ignored_dirs": [],
     # 是否在启动时自动增量扫描
     "scan_on_start": True,
+    # 后台常驻索引：微信有新图片 / 新文件时自动补进索引
+    "auto_index": True,
     # 结果排序默认值
     "default_sort": "mtime_desc",
     # 二期开关：图片解密与 OCR（默认开启，密钥缺失时自动提示）
@@ -48,18 +51,36 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+def _read_json(path: Path) -> dict[str, Any] | None:
+    """读一个配置文件；不存在、损坏、类型不对都返回 None。"""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _backup_file() -> Path:
+    return config_file().with_name(config_file().name + ".bak")
+
+
 def _read() -> dict[str, Any]:
     path = config_file()
-    data: dict[str, Any] = {}
-    if path.exists():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                data = raw
-        except Exception:
-            data = {}
-    merged = dict(DEFAULTS)
-    merged.update({k: v for k, v in data.items() if k in DEFAULTS})
+    data = _read_json(path)
+    if data is None and path.exists():
+        # 文件损坏 / 被占用：优先用上一次成功保存的快照，绝不用默认值直接覆盖
+        data = _read_json(_backup_file())
+    if data is None:
+        data = {}
+    # 深拷贝默认值：调用方原地修改不会污染 DEFAULTS，也不再共享嵌套的 agent 字典
+    merged: dict[str, Any] = json.loads(json.dumps(DEFAULTS))
+    for key, value in data.items():
+        if key not in DEFAULTS:
+            continue
+        if isinstance(value, dict) and isinstance(DEFAULTS.get(key), dict):
+            merged[key] = {**merged[key], **value}
+        else:
+            merged[key] = value
     return merged
 
 
@@ -73,9 +94,19 @@ def save(patch: dict[str, Any]) -> dict[str, Any]:
         data = _read()
         for key, value in patch.items():
             if key in DEFAULTS:
-                data[key] = value
+                if isinstance(value, dict) and isinstance(data.get(key), dict):
+                    data[key] = {**data[key], **value}
+                else:
+                    data[key] = value
         path = config_file()
-        tmp = path.with_suffix(".json.tmp")
+        # 覆盖前留一份可读的上一版，文件损坏时能自愈
+        try:
+            if path.exists() and _read_json(path) is not None:
+                backup = _backup_file()
+                shutil.copy2(path, backup)
+        except OSError:
+            pass
+        tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, path)
         return data

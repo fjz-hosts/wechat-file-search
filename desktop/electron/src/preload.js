@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('wxs', {
   chooseFolder: () => ipcRenderer.invoke('dialog:chooseFolder'),
+  chooseFile: (options) => ipcRenderer.invoke('dialog:chooseFile', options),
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   getUpdateState: () => ipcRenderer.invoke('update:state'),

@@ -223,10 +223,33 @@ def resolve_home(dev: Path | None = None, install: Path | None = None) -> str | 
         candidates.append(dev / "data")
     if install:
         candidates.append(install / "data")
+    # 桌面版的数据目录在 %APPDATA%\ChatSeek\data，必须排在 %LOCALAPPDATA% 前面，
+    # 否则 MCP 拉起的后端会读到另一份空索引 / 空配置
+    appdata = os.environ.get("APPDATA") or ""
+    local = os.environ.get("LOCALAPPDATA") or ""
+    if appdata:
+        candidates.append(Path(appdata) / APP_NAME / "data")
+        candidates.append(Path(appdata) / "WeSeek" / "data")
     candidates.append(_local_appdata() / APP_NAME / "data")
+    if local:
+        candidates.append(Path(local) / "WeSeek" / "data")
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for item in candidates:
+        key = os.path.normcase(str(item))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    candidates = unique
     for item in candidates:
         if (item / "index.db").is_file() or (item / "config.json").is_file():
             return str(item)
+    if dev:
+        return str(dev / "data")
+    if appdata:
+        # 没有现成数据时也跟桌面版对齐，不要落到 %LOCALAPPDATA% 里另起一份
+        return str(Path(appdata) / APP_NAME / "data")
     return str(candidates[-1])
 
 
@@ -271,10 +294,36 @@ class BackendError(RuntimeError):
 class Backend:
     def __init__(self) -> None:
         self.base = ""
+        self.token = ""
         self.proc: subprocess.Popen | None = None
         self.attached = False
         self.info = resolve_backend()
         atexit.register(self.stop)
+
+    def read_token(self) -> str:
+        """本机接口要求 token：和桌面端一样，从数据目录的 api.token 读。"""
+        homes: list[str] = []
+        for name in ("CHATSEEK_DATA", "WXS_HOME"):
+            value = os.environ.get(name)
+            if value:
+                homes.append(str(Path(value)))
+        if self.info.get("home"):
+            homes.append(str(self.info["home"]))
+        try:
+            resolved = resolve_home(dev_root())
+            if resolved:
+                homes.append(str(resolved))
+        except Exception:
+            pass
+        for home in homes:
+            try:
+                value = (Path(home) / "api.token").read_text(encoding="utf-8").strip()
+            except Exception:
+                continue
+            if value:
+                self.token = value
+                return value
+        return ""
 
     # -- 基础请求
     def request(self, path: str, params: dict | None = None, body: dict | None = None, timeout: float = 90) -> dict:
@@ -287,6 +336,9 @@ class Backend:
                 url += "?" + urllib.parse.urlencode(clean, doseq=True)
         data = None
         headers = {}
+        token = self.read_token() or self.token
+        if token:
+            headers["X-ChatSeek-Token"] = token
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=utf-8"
@@ -1066,12 +1118,17 @@ class Tools:
         return result
 
     # -- 原文件交付 / 导出 / 预览
+    def _auth_headers(self) -> dict:
+        token = self.backend.read_token() or self.backend.token
+        return {"X-ChatSeek-Token": token} if token else {}
+
     def _raw_bytes(self, file_id: int) -> bytes | None:
         """优先用 /api/file/raw（图片自动解密），旧后端退回 /api/media/orig。"""
         for endpoint in ("/api/file/raw", "/api/media/orig"):
             url = f"{self.backend.base}{endpoint}?id={file_id}"
             try:
-                with _opener().open(url, timeout=180) as response:
+                request = urllib.request.Request(url, headers=self._auth_headers())
+                with _opener().open(request, timeout=180) as response:
                     return response.read()
             except urllib.error.HTTPError:
                 continue
@@ -1212,6 +1269,53 @@ class Tools:
         audit("export", {"count": len(ids), "copied": len(items)})
         return result
 
+    def summary(self, args: dict) -> dict:
+        """按周 / 月 / 年汇总：收到多少、多大、哪几类、哪些会话。"""
+        self.backend.ensure()
+        period = str(args.get("period") or "week")
+        data = self.backend.request("/api/summary", params={"period": period}, timeout=60)
+        if not data.get("ok"):
+            return data
+        lines = [
+            f"{data.get('period_label') or period}：新收到 {data.get('total', 0)} 个文件，"
+            f"共 {_fmt_size(int(data.get('total_size') or 0))}"
+        ]
+        for row in (data.get("by_category") or [])[:6]:
+            lines.append(f"· {row['category']} {row['count']} 个（{_fmt_size(int(row.get('size') or 0))}）")
+        for row in (data.get("by_conv") or [])[:5]:
+            lines.append(f"· 会话 {row.get('label') or row.get('conv')}：{row['count']} 个")
+        data["summary_text"] = "\n".join(lines)
+        return data
+
+    def export_batch(self, args: dict) -> dict:
+        """批量导出：可按会话 / 月份分文件夹，也可以直接打成一个 zip 包。"""
+        self.backend.ensure()
+        cfg = self.cfg
+        if not cfg.get("allow_export", True):
+            return {"ok": False, "message": "配置禁用了导出（allow_export=false）。"}
+        ids = [int(x) for x in (args.get("ids") or [])]
+        target = str(args.get("target") or "").strip()
+        if not ids or not target:
+            return {"ok": False, "message": "需要 ids 与非空 target 目录。"}
+        target_path = Path(target).expanduser()
+        if not target_path.is_absolute():
+            return {"ok": False, "message": "target 必须是绝对路径。"}
+        if self._target_inside_roots(target_path):
+            return {"ok": False, "message": "导出目录不能放在微信 / QQ 原始数据目录里，请换一个位置。"}
+        result = self.backend.request(
+            "/api/export",
+            body={
+                "ids": ids,
+                "target": str(target_path),
+                "zip": bool(args.get("zip")),
+                "layout": str(args.get("layout") or "flat"),
+                "manifest": bool(args.get("manifest", True)),
+            },
+            timeout=600,
+        )
+        audit("export_batch", {"count": len(ids), "zip": bool(args.get("zip")), "layout": args.get("layout")})
+        return result
+
     def save_preview(self, args: dict) -> dict:
         """把缩略图/原图（微信会先解密）保存到指定文件夹，只返回本地路径。
         需要把原始文件直接发给用户时用 chatseek_send_file。"""
@@ -1233,7 +1337,8 @@ class Tools:
         endpoint = "/api/media/orig" if detail.get("category") == "图片" else "/api/preview"
         url = f"{self.backend.base}{endpoint}?id={file_id}"
         try:
-            with _opener().open(url, timeout=120) as response:
+            request = urllib.request.Request(url, headers=self._auth_headers())
+            with _opener().open(request, timeout=120) as response:
                 destination.write_bytes(response.read())
         except Exception as exc:
             return {"ok": False, "message": f"取图失败：{exc}"}
@@ -1462,6 +1567,31 @@ def tool_definitions() -> list[dict]:
             "annotations": {"readOnlyHint": False},
         },
         {
+            "name": "chatseek_summary",
+            "description": "按周期汇总本机微信 / QQ 附件：新收到多少、多大、分类分布、会话 Top。回答“这周/这个月收到了什么”直接用它。",
+            "inputSchema": schema(
+                {
+                    "period": {"type": "string", "enum": ["day", "week", "month", "year"], "default": "week"},
+                }
+            ),
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "chatseek_export_batch",
+            "description": "批量导出到文件夹：可按会话或月份建子目录，可直接打包成 zip，并附带清单 CSV。适合整理一批材料发给用户。",
+            "inputSchema": schema(
+                {
+                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "文件 id，最多 500 个"},
+                    "target": {"type": "string", "description": "绝对路径目录"},
+                    "layout": {"type": "string", "enum": ["flat", "conv", "ym"], "default": "conv"},
+                    "zip": {"type": "boolean", "default": False},
+                    "manifest": {"type": "boolean", "default": True},
+                },
+                ["ids", "target"],
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
             "name": "chatseek_save_preview",
             "description": "把图片/缩略图（微信图片会先本地解密）保存到指定文件夹，只返回本地路径，不把画面内容传给模型。",
             "inputSchema": schema(
@@ -1542,6 +1672,8 @@ TOOL_HANDLERS = {
     "chatseek_cleanup_apply": lambda t, a: t.cleanup_apply(a),
     "chatseek_send_file": lambda t, a: t.send_file(a),
     "chatseek_export": lambda t, a: t.export(a),
+    "chatseek_export_batch": lambda t, a: t.export_batch(a),
+    "chatseek_summary": lambda t, a: t.summary(a),
     "chatseek_save_preview": lambda t, a: t.save_preview(a),
     "chatseek_stats": lambda t, a: t.stats(a),
     "chatseek_roots": lambda t, a: t.roots(a),

@@ -3,12 +3,20 @@
  * 下载完提示「立即重启安装」。
  *
  * 安装包托管在 GitHub Releases，国内直连不稳定，因此按顺序尝试多个
- * GitHub 加速镜像，任何一个可用即可；校验、签名仍由 electron-updater 完成。
+ * GitHub 加速镜像，任何一个可用即可。
+ *
+ * 但镜像并不可信：latest.yml 与安装包可能来自同一台被劫持的镜像。所以这里
+ * 不直接相信 electron-updater 的校验，而是：
+ *   1. 自己拉 latest.yml + latest.yml.sig，用内置 Ed25519 公钥验签；
+ *   2. 只下载与已验签清单版本一致的包；
+ *   3. 下载完成后核对安装包 sha512，安装前再核对一次。
+ * 验不过就换源；所有源都验不过，本次不更新，绝不放行。
  */
 'use strict'
 
 const { app, dialog } = require('electron')
 const { autoUpdater } = require('electron-updater')
+const verify = require('./update-verify')
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 const STARTUP_DELAY_MS = 2000
@@ -34,6 +42,8 @@ class UpdateManager {
     this.feedIndex = 0
     this.switching = false
     this.prompted = false
+    this.manifest = null
+    this.installerFile = ''
     this.state = {
       status: 'idle',
       version: null,
@@ -59,7 +69,8 @@ class UpdateManager {
   }
 
   init() {
-    autoUpdater.autoDownload = true
+    // 关闭自动下载：先验签、确认版本一致，再手动触发下载（见 update-available）
+    autoUpdater.autoDownload = false
     // 有新版自动下载，下载完成后提示重启；退出程序时也会静默安装
     autoUpdater.autoInstallOnAppQuit = true
     // 安装完成后自动启动新版本（静默安装不会留下向导）
@@ -86,11 +97,24 @@ class UpdateManager {
 
     autoUpdater.on('update-available', (info) => {
       const version = info?.version || ''
+      const expected = this.manifest?.version || ''
+      if (expected && version !== expected) {
+        // 镜像给的版本和已验签清单对不上：宁可这次不更新，也不装来路不明的包
+        const message = `更新源版本不一致（清单 v${expected}，实际 v${version}），已拒绝`
+        this.deps.log(`[更新] ${message}`)
+        this.setState({ status: 'error', message })
+        this._nextFeed()
+        return
+      }
       this.prompted = false
       this.setState({ status: 'available', version, percent: 0, transferred: 0, total: 0, message: `发现新版本 v${version}` })
       this._progress(0.01)
       this._lastLoggedPercent = -10
       this.deps.log(`[更新] 发现新版本 v${version}，开始后台下载（无弹窗）`)
+      autoUpdater.downloadUpdate().catch((error) => {
+        this.deps.log(`[更新] 下载失败：${error?.message || error}`)
+        this.setState({ status: 'error', message: `下载失败：${error?.message || error}` })
+      })
     })
 
     autoUpdater.on('update-not-available', () => {
@@ -120,6 +144,30 @@ class UpdateManager {
     autoUpdater.on('update-downloaded', (info) => {
       this._progress(-1)
       this._title(null)
+      // 下载完成后必须再对一次 sha512：镜像可以换掉安装包，但换不掉签名
+      this.installerFile = verify.locateInstaller(app, info)
+      const checked = verify.verifyInstaller(this.installerFile, this.manifest)
+      if (!checked.ok) {
+        this.deps.log(`[更新] ${checked.reason}`)
+        try {
+          if (this.installerFile) require('fs').unlinkSync(this.installerFile)
+        } catch {
+          /* 删不掉也不影响：install() 里还有一次校验 */
+        }
+        this.setState({ status: 'error', message: checked.reason || '安装包校验失败，已阻止更新' })
+        if (this.manual) {
+          this.manual = false
+          this._dialog({
+            type: 'error',
+            title: '更新校验未通过',
+            message: '已阻止安装这次更新',
+            detail: `${checked.reason || '安装包与签名清单不一致'}。\n\n这不影响当前版本使用；可以稍后重试，或到设置里手动下载安装包。`,
+            buttons: ['好'],
+            noLink: true,
+          })
+        }
+        return
+      }
       this.setState({
         status: 'downloaded',
         version: info?.version || this.state.version,
@@ -207,8 +255,18 @@ class UpdateManager {
     if (index >= UPDATE_FEEDS.length) throw new Error('所有更新源都不可用')
     const feed = UPDATE_FEEDS[index]
     this.feedIndex = index
-    this.switching = index < UPDATE_FEEDS.length - 1
     this.deps.log(`[更新] 使用更新源 ${index + 1}/${UPDATE_FEEDS.length}：${feed}`)
+    // 先自己取 latest.yml 并验签；验不过的源直接跳过，不交给 electron-updater
+    const verified = await verify.loadManifest(feed)
+    if (!verified.ok) {
+      this.deps.log(`[更新] 该源未通过校验：${verified.reason || '未知原因'}，换下一个`)
+      return this._checkWithFallback(index + 1)
+    }
+    if (verified.skipped) {
+      this.deps.log('[更新] 警告：没有配置公钥，本次跳过了签名校验（仅开发构建应出现）')
+    }
+    this.manifest = verified.manifest
+    this.switching = index < UPDATE_FEEDS.length - 1
     try {
       autoUpdater.setFeedURL({ provider: 'generic', url: feed, useMultipleRangeRequest: false })
       await autoUpdater.checkForUpdates()
@@ -223,8 +281,31 @@ class UpdateManager {
     }
   }
 
+  _nextFeed() {
+    const next = this.feedIndex + 1
+    if (next >= UPDATE_FEEDS.length) return
+    this._checkWithFallback(next).catch((error) => {
+      this.deps.log(`[更新] 换源失败：${error?.message || error}`)
+    })
+  }
+
   install() {
     if (this._installing) return
+    // 最后一道闸：真正调用安装程序前再校验一次
+    const checked = verify.verifyInstaller(this.installerFile, this.manifest)
+    if (!checked.ok) {
+      this.deps.log(`[更新] 安装前校验失败：${checked.reason}`)
+      this.setState({ status: 'error', message: checked.reason || '安装包校验失败' })
+      this._dialog({
+        type: 'error',
+        title: '更新校验未通过',
+        message: '已阻止安装',
+        detail: `${checked.reason || '安装包与签名清单不一致'}`,
+        buttons: ['好'],
+        noLink: true,
+      })
+      return
+    }
     this._installing = true
     try {
       this.deps.beforeInstall()

@@ -15,9 +15,11 @@ const path = require('node:path')
 const PORT_START = 8710
 const PORT_COUNT = 30
 
-function health(port, timeout = 800) {
+function health(port, timeout = 800, token = '') {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout }, (res) => {
+    const headers = {}
+    if (token) headers['X-ChatSeek-Token'] = token
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout, headers }, (res) => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', (chunk) => { body += chunk })
@@ -33,6 +35,15 @@ function health(port, timeout = 800) {
     req.on('error', () => resolve(null))
     req.on('timeout', () => { req.destroy(); resolve(null) })
   })
+}
+
+function readToken(homeDir) {
+  if (!homeDir) return ''
+  try {
+    return String(fs.readFileSync(path.join(homeDir, 'api.token'), 'utf8')).trim()
+  } catch {
+    return ''
+  }
 }
 
 function portFree(port) {
@@ -52,7 +63,7 @@ async function pickPort() {
   throw new Error(`本机 ${PORT_START}-${PORT_START + PORT_COUNT - 1} 端口都被占用`)
 }
 
-function waitUntilReady(port, timeoutMs, isAlive) {
+function waitUntilReady(port, timeoutMs, isAlive, tokenFn) {
   const started = Date.now()
   return new Promise((resolve, reject) => {
     const tick = async () => {
@@ -60,7 +71,7 @@ function waitUntilReady(port, timeoutMs, isAlive) {
         reject(new Error('本机服务进程已退出，启动失败'))
         return
       }
-      const data = await health(port)
+      const data = await health(port, 800, tokenFn())
       if (data) { resolve(data); return }
       if (Date.now() - started > timeoutMs) {
         reject(new Error(`等待本机服务超时（${Math.round(timeoutMs / 1000)} 秒）`))
@@ -77,6 +88,7 @@ class Backend {
     this.options = options
     this.child = null
     this.port = null
+    this.token = ''
     this.attached = false
     this.stopping = false
     this.lastLogLines = []
@@ -86,10 +98,28 @@ class Backend {
     return this.port ? `http://127.0.0.1:${this.port}` : null
   }
 
+  /** 带 token 的地址：只有本进程拼得出来，页面据此换到同站 cookie。 */
+  get windowUrl() {
+    if (!this.url) return null
+    if (!this.token) return this.url
+    return `${this.url}/?token=${encodeURIComponent(this.token)}`
+  }
+
+  readToken() {
+    this.token = readToken(this.options.homeDir)
+    return this.token
+  }
+
   _compatible(info) {
     const name = this.options.appName || 'ChatSeek'
     if (info.name && info.name !== name) return false
     if (this.options.version && info.version && info.version !== this.options.version) return false
+    // 同一个版本也可能是另一个入口（MCP / 预览版）拉起的后端，数据目录不同，
+    // 直接接管会让界面读到另一份索引和设置（典型症状：AI 助手里的 Key 不见了）
+    if (this.options.homeDir && info.home) {
+      const norm = (value) => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+      if (norm(info.home) !== norm(this.options.homeDir)) return false
+    }
     return true
   }
 
@@ -131,7 +161,7 @@ class Backend {
     //（典型症状：左下角版本号不对、聊天记录显示「未知接口」）。
     for (let i = 0; i < 6; i += 1) {
       const port = PORT_START + i
-      const info = await health(port)
+      const info = await health(port, 800, this.readToken())
       if (!info) continue
       if (this._compatible(info)) {
         this.port = port
@@ -194,11 +224,13 @@ class Backend {
     })
 
     try {
-      await waitUntilReady(port, 60_000, () => Boolean(this.child) && !this.stopping)
+      await waitUntilReady(port, 60_000, () => Boolean(this.child) && !this.stopping, () => this.readToken())
     } catch (error) {
       const tail = this.lastLogLines.slice(-12).join('\n')
       throw new Error(`${error.message}${tail ? `\n\n最近日志：\n${tail}` : ''}`)
     }
+    this.readToken()
+    if (!this.token) this.options.onLog('[警告] 后端没有写出 api.token，界面可能无法调用接口')
     this.options.onLog(`本机服务已就绪：${this.url}`)
     return { port, attached: false }
   }

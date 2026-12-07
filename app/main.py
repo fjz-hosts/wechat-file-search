@@ -13,7 +13,7 @@ import threading
 import time
 import webbrowser
 
-from . import __version__, paths
+from . import __version__, paths, security
 from .server import serve
 
 
@@ -58,7 +58,9 @@ def main() -> int:
     print(f"WXS_READY {url} v{__version__}", flush=True)
 
     if not embedded and not args.no_browser:
-        threading.Thread(target=lambda: (time.sleep(0.6), webbrowser.open(url)), daemon=True).start()
+        # 浏览器直连也要带 token：接口只认这个进程自己
+        token_url = f"{url}/?token={security.current_token()}"
+        threading.Thread(target=lambda: (time.sleep(0.6), webbrowser.open(token_url)), daemon=True).start()
 
     try:
         httpd.serve_forever(poll_interval=0.4)

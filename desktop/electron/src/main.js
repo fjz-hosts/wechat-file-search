@@ -225,7 +225,7 @@ async function openMain() {
     return
   }
   createWindow()
-  await mainWindow.loadURL(backend.url)
+  await mainWindow.loadURL(backend.windowUrl)
   log(`界面已加载 ${backend.url}`)
   if (authWindow && !authWindow.isDestroyed()) {
     authWindow.close()
@@ -339,6 +339,23 @@ function registerIpc() {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择文件夹',
       properties: ['openDirectory', 'createDirectory'],
+    })
+    if (result.canceled || !result.filePaths.length) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle('dialog:chooseFile', async (_event, options = {}) => {
+    const filters = Array.isArray(options?.filters) && options.filters.length
+      ? options.filters
+      : [
+          { name: '索引快照', extensions: ['gz', 'jsonl'] },
+          { name: 'JSON', extensions: ['json'] },
+          { name: '全部文件', extensions: ['*'] },
+        ]
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: options?.title || '选择文件',
+      properties: ['openFile'],
+      filters,
     })
     if (result.canceled || !result.filePaths.length) return null
     return result.filePaths[0]

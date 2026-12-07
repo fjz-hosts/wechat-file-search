@@ -11,10 +11,14 @@ import threading
 import time
 import traceback
 import urllib.parse
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import APP_NAME, __version__, agent, chat, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, platforms, qq_keyextract, scanner, settings
+from . import APP_NAME, __version__, agent, chat, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, platforms, qq_keyextract, scanner, security, settings, trash, watcher
+from . import query as query_syntax
+from . import phash, portable
+from . import context
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -54,6 +58,106 @@ def _unique_target(target: Path, name: str) -> Path:
         if not candidate.exists():
             return candidate
     return target / f"{stem}_{int(time.time())}{suffix}"
+
+
+_BAD_CHARS = '<>:"/\\|?*\r\n\t'
+
+
+def _safe_part(text: str) -> str:
+    value = "".join("_" if ch in _BAD_CHARS else ch for ch in str(text or "")).strip(" .")
+    return value[:80] or "未命名"
+
+
+def _export_name(item: dict, layout: str, used: dict[str, int]) -> str:
+    """按「平铺 / 按会话 / 按月份」决定文件在导出目录里的相对路径。"""
+    display = str(item.get("display_name") or item.get("name") or "file")
+    ext = Path(str(item.get("name") or "")).suffix
+    if ext and not display.lower().endswith(ext.lower()):
+        display = f"{display}{ext}"
+    name = _safe_part(display)
+    sub = ""
+    if layout == "conv":
+        sub = _safe_part(item.get("conv_label") or "未归档会话")
+    elif layout == "ym":
+        sub = _safe_part(item.get("ym") or "未归档时间")
+    key = f"{sub}/{name}".lower()
+    if key in used:
+        used[key] += 1
+        stem, suffix = os.path.splitext(name)
+        name = f"{stem}({used[key]}){suffix}"
+    else:
+        used[key] = 0
+    return f"{sub}/{name}" if sub else name
+
+
+def _export_manifest(items: list[dict]) -> str:
+    import csv
+    import io
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["文件名", "显示名", "类型", "大小(字节)", "时间", "会话", "账号", "来源平台", "原路径"])
+    for item in items:
+        writer.writerow(
+            [
+                item.get("name") or "",
+                item.get("display_name") or "",
+                item.get("category") or "",
+                item.get("size") or 0,
+                item.get("mtime_text") or "",
+                item.get("conv_label") or item.get("conv") or "",
+                item.get("account") or "",
+                item.get("platform") or "",
+                item.get("path") or "",
+            ]
+        )
+    return buffer.getvalue()
+
+
+def _disk_usage() -> list[dict]:
+    seen: set[str] = set()
+    result = []
+    try:
+        roots = detect.discover(settings.current_platform())
+    except Exception:
+        roots = []
+    for root in roots:
+        try:
+            anchor = Path(str(root.get("path") or "")).anchor
+        except Exception:
+            continue
+        key = anchor.lower()
+        if not anchor or key in seen:
+            continue
+        seen.add(key)
+        try:
+            usage = shutil.disk_usage(anchor)
+        except Exception:
+            continue
+        result.append(
+            {
+                "drive": anchor,
+                "total": usage.total,
+                "used": usage.used,
+                "free": usage.free,
+                "percent": round(usage.used * 100 / usage.total, 1) if usage.total else 0,
+            }
+        )
+    return result
+
+
+def _size_text(value) -> str:
+    try:
+        size = float(value or 0)
+    except Exception:
+        return ""
+    if size < 1024:
+        return f"{int(size)} B"
+    if size < 1024**2:
+        return f"{size / 1024:.0f} KB"
+    if size < 1024**3:
+        return f"{size / 1024**2:.0f} MB"
+    return f"{size / 1024**3:.2f} GB"
 
 
 def _local_appdata() -> Path:
@@ -339,7 +443,11 @@ class Api:
         self.previous_version = previous
         self.just_updated = bool(previous and previous != __version__)
         if previous != __version__:
-            settings.save({"last_run_version": __version__})
+            try:
+                settings.save({"last_run_version": __version__})
+            except Exception:
+                # 配置目录暂时不可写也照常启动；不要在升级后因为写版本号失败而打不开
+                pass
         # 启动时把随包 / 仓库里的 MCP 服务同步到固定位置，客户端「接入 Agent」随时可用
         try:
             _sync_mcp_file()
@@ -433,15 +541,71 @@ class Api:
         }
 
     def search(self, query: dict) -> dict:
-        q = query.get("q", [""])[0]
-        category = query.get("category", [""])[0]
+        raw = query.get("q", [""])[0]
+        parsed = query_syntax.parse(raw)
+        category = query.get("category", [""])[0] or parsed["category"]
         date_from = query.get("from", [""])[0]
         date_to = query.get("to", [""])[0]
         sort = query.get("sort", ["relevance"])[0]
         page = _safe_int(query.get("page", ["1"])[0], 1)
         size = _safe_int(query.get("size", ["30"])[0], 30)
         platform = settings.current_platform()
-        result = db.search(q, category, date_from, date_to, sort, page, size, platform)
+        conv = parsed["conv"] or query.get("conv", [""])[0]
+        fav_only = query.get("fav", ["0"])[0] in ("1", "true")
+        group = query.get("group", [""])[0] == "conv"
+        result = db.search(
+            parsed["q"],
+            category,
+            date_from,
+            date_to,
+            sort,
+            page,
+            size,
+            platform,
+            parsed["filters"],
+            conv,
+            fav_only,
+            group,
+        )
+        result["raw_query"] = raw
+        result["parsed"] = {
+            "q": parsed["q"],
+            "category": parsed["category"],
+            "conv": parsed["conv"],
+            "tag": parsed["tag"],
+            "filters": parsed["filters"],
+        }
+        # 其他设备导入的索引：只读，和本机结果合并展示，标明来源
+        if parsed["q"] and page == 1:
+            try:
+                remote = db.remote_search(parsed["q"], limit=8)
+            except Exception:
+                remote = []
+            if remote:
+                extra = []
+                for index, row in enumerate(remote, 1):
+                    mtime = float(row.get("mtime") or 0)
+                    extra.append(
+                        {
+                            "id": -index,
+                            "remote": True,
+                            "device": row.get("device") or "",
+                            "path": row.get("path") or "",
+                            "name": row.get("name") or "",
+                            "display_name": "",
+                            "category": row.get("category") or "",
+                            "ext": row.get("ext") or "",
+                            "size": int(row.get("size") or 0),
+                            "mtime": mtime,
+                            "mtime_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime)) if mtime else "",
+                            "conv": row.get("conv") or "",
+                            "conv_label": row.get("conv") or "",
+                            "account": row.get("account") or "",
+                            "snippet": "",
+                        }
+                    )
+                result["items"] = list(result.get("items") or []) + extra
+                result["remote_total"] = len(extra)
         result["progress"] = scanner.job().snapshot()
         result["platform"] = platform
         return result
@@ -600,6 +764,16 @@ class Api:
     def agent_config_get(self) -> dict:
         return agent.public_config()
 
+    def agent_context(self, query: dict) -> dict:
+        """给设置界面算「这个模型 + 这个开关能有多大上下文」，不落盘。"""
+        cfg = agent.load_config()
+        model = str(query.get("model", [""])[0] or cfg["model"])
+        base_url = str(query.get("base_url", [""])[0] or cfg["base_url"])
+        big = query.get("big", [""])[0] in ("1", "true", "yes")
+        info = context.resolve_budget(model, base_url, big)
+        info["ok"] = True
+        return info
+
     def agent_config_save(self, body: dict) -> dict:
         try:
             return agent.save_config(body)
@@ -615,6 +789,45 @@ class Api:
             return {"ok": False, "message": str(exc)}
         except Exception as exc:
             return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+
+    def agent_chat_stream(self, handler, body: dict):
+        """SSE：边生成边推，工具调用阶段也实时可见；前端断开就停。"""
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            handler.send_header("Cache-Control", "no-cache, no-transform")
+            handler.send_header("X-Accel-Buffering", "no")
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+        except Exception:
+            return None
+
+        def emit(event: dict) -> bool:
+            try:
+                payload = json.dumps(event, ensure_ascii=False)
+                handler.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                handler.wfile.flush()
+                return True
+            except Exception:
+                return False
+
+        try:
+            agent.run_chat_stream(self.base_url, body, emit)
+            try:
+                handler.wfile.write(b"data: [DONE]\n\n")
+                handler.wfile.flush()
+            except Exception:
+                pass
+        except Exception as exc:
+            try:
+                handler.wfile.write(
+                    f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n".encode("utf-8")
+                )
+                handler.wfile.flush()
+            except Exception:
+                pass
+        handler.close_connection = True
+        return None
 
     def agent_test(self, body: dict) -> dict:
         try:
@@ -857,25 +1070,187 @@ class Api:
         except Exception as exc:
             return {"ok": False, "message": f"无法写入导出目录：{exc}"}
 
-        copied = 0
+        layout = str(body.get("layout") or "flat")
+        if layout not in ("flat", "conv", "ym"):
+            layout = "flat"
+        as_zip = bool(body.get("zip"))
+        manifest = body.get("manifest", True)
+
+        items = []
         failed: list[str] = []
+        for file_id in ids:
+            item = db.get_file(_safe_int(file_id))
+            if not item:
+                failed.append(f"#{file_id}")
+                continue
+            if not Path(item["path"]).exists():
+                failed.append(item["name"])
+                continue
+            items.append(item)
+        if not items:
+            return {"ok": False, "message": "选中的文件都不在磁盘上了", "failed": failed}
+
+        copied = 0
         with EXPORT_LOCK:
-            for file_id in ids:
-                item = db.get_file(_safe_int(file_id))
-                if not item:
-                    failed.append(f"#{file_id}")
-                    continue
-                source = Path(item["path"])
-                if not source.exists():
-                    failed.append(item["name"])
-                    continue
+            if as_zip:
+                stamp = time.strftime("%Y%m%d-%H%M")
+                archive = _unique_target(folder, f"ChatSeek导出_{stamp}.zip")
+                used: dict[str, int] = {}
                 try:
-                    destination = _unique_target(folder, item["name"])
-                    shutil.copy2(source, destination)
+                    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                        for item in items:
+                            arcname = _export_name(item, layout, used)
+                            try:
+                                zf.write(item["path"], arcname)
+                                copied += 1
+                            except Exception:
+                                failed.append(item["name"])
+                        if manifest:
+                            zf.writestr("清单.csv", _export_manifest(items))
+                except Exception as exc:
+                    return {"ok": False, "message": f"打包失败：{exc}"}
+                return {
+                    "ok": True,
+                    "copied": copied,
+                    "failed": failed,
+                    "target": str(archive),
+                    "zip": True,
+                    "size": archive.stat().st_size if archive.exists() else 0,
+                }
+
+            used = {}
+            for item in items:
+                relative = _export_name(item, layout, used)
+                destination = folder / relative
+                try:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item["path"], destination)
                     copied += 1
                 except Exception:
                     failed.append(item["name"])
+            if manifest:
+                try:
+                    (folder / "清单.csv").write_text("\ufeff" + _export_manifest(items), encoding="utf-8")
+                except OSError:
+                    pass
         return {"ok": True, "copied": copied, "failed": failed, "target": str(folder)}
+
+    # ------------------------------------------------------------ 空间与周期
+    def space(self) -> dict:
+        data = db.space(settings.current_platform())
+        data["disks"] = _disk_usage()
+        return data
+
+    def summary(self, query: dict) -> dict:
+        period = str(query.get("period", ["week"])[0] or "week")
+        days = {"day": 1, "week": 7, "month": 30, "year": 365}.get(period, 7)
+        data = db.summary(settings.current_platform(), days=days)
+        data["period"] = period
+        data["period_label"] = {"day": "今天", "week": "最近 7 天", "month": "最近 30 天", "year": "最近一年"}.get(period, "最近 7 天")
+        return data
+
+    def convs(self) -> dict:
+        return {"ok": True, "items": db.conv_groups(settings.current_platform(), limit=60)}
+
+    # ------------------------------------------------------------ 收藏与标签
+    def marks_set(self, body: dict) -> dict:
+        file_id = _safe_int(body.get("id"))
+        if not file_id:
+            return {"ok": False, "message": "缺少文件 id"}
+        if not db.get_file(file_id):
+            return {"ok": False, "message": "文件不在索引里"}
+        return db.set_mark(
+            file_id,
+            fav=body.get("fav") if "fav" in body else None,
+            tags=body.get("tags"),
+            note=body.get("note"),
+        )
+
+    def marks_export(self) -> dict:
+        return {"ok": True, "items": db.marks_export(), "count": len(db.marks_export())}
+
+    def marks_import(self, body: dict) -> dict:
+        entries = body.get("items")
+        if entries is None and body.get("path"):
+            path = Path(str(body.get("path")))
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                return {"ok": False, "message": f"读取文件失败：{error}"}
+            if isinstance(raw, dict):
+                entries = raw.get("items")
+            elif isinstance(raw, list):
+                entries = raw
+        if not isinstance(entries, list):
+            return {"ok": False, "message": "导入内容必须是数组"}
+        return db.marks_import(entries)
+
+    # ------------------------------------------------------------ 相似图
+    def dupes_similar(self) -> dict:
+        data = phash.similar_groups(platform=settings.current_platform())
+        if not data.get("indexed"):
+            data["message"] = "还没有图片指纹：先在设置里运行一次「识别图片与视频」"
+        return data
+
+    def phash_compute(self, body: dict | None = None) -> dict:
+        return phash.compute_missing(platform=settings.current_platform(), limit=2000)
+
+    def similar_to(self, query: dict) -> dict:
+        file_id = _safe_int(query.get("id", [""])[0])
+        if not file_id:
+            return {"ok": False, "message": "缺少 id"}
+        data = phash.similar_to(file_id)
+        data["source"] = db.get_file(file_id)
+        return data
+
+    # ------------------------------------------------------------ 清理记录
+    def cleanup_log(self) -> dict:
+        runs = trash.list_runs(limit=30)
+        for run in runs:
+            run["time_text"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(run.get("created") or 0)))
+            run["size_text"] = _size_text(run.get("size"))
+        return {"ok": True, "items": runs}
+
+    def cleanup_restore(self, body: dict) -> dict:
+        run_id = str(body.get("run") or "")
+        if not run_id:
+            return {"ok": False, "message": "缺少清理记录 id"}
+        ids = body.get("ids")
+        result = trash.restore(run_id, [int(x) for x in ids] if isinstance(ids, list) else None)
+        if result.get("restored"):
+            scanner.job().start(full=False, platform=settings.current_platform())
+        return result
+
+    def cleanup_purge(self, body: dict) -> dict:
+        run_id = str(body.get("run") or "")
+        if not run_id:
+            return {"ok": False, "message": "缺少清理记录 id"}
+        return trash.purge(run_id)
+
+    def cleanup_ids(self, body: dict) -> dict:
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return {"ok": False, "message": "缺少要清理的文件"}
+        reason = str(body.get("reason") or "清理")[:40]
+        result = cleanup.cleanup_ids([int(x) for x in ids], reason=reason)
+        result["reason"] = reason
+        return result
+
+    # ------------------------------------------------------------ 跨设备索引
+    def device_list(self) -> dict:
+        return {"ok": True, "items": db.remote_devices()}
+
+    def device_export(self, body: dict) -> dict:
+        target = str(body.get("target") or "").strip()
+        if not target:
+            return {"ok": False, "message": "请选择导出位置"}
+        return portable.export_snapshot(Path(target), settings.current_platform())
+
+    def device_import(self, body: dict) -> dict:
+        source = str(body.get("path") or "").strip()
+        if not source:
+            return {"ok": False, "message": "请选择索引快照文件"}
+        return portable.import_snapshot(Path(source))
 
     def save_settings(self, body: dict) -> dict:
         data = settings.save(body)
@@ -918,7 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
-    def _static(self, path: str) -> None:
+    def _static(self, path: str, extra_headers: dict | None = None) -> None:
         relative = path.lstrip("/") or "index.html"
         target = (STATIC_DIR / relative).resolve()
         if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
@@ -931,14 +1306,28 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return
-        self._send(200, data, ctype)
+        self._send(200, data, ctype, extra_headers)
 
     # ------------------------------------------------------------------ 路由
+    def do_OPTIONS(self):  # noqa: N802
+        # 不出 CORS 头：任何跨站预检都直接失败
+        self._send(403, b"forbidden", "text/plain; charset=utf-8")
+
     def do_GET(self):  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
         api: Api = self.server.api  # type: ignore[attr-defined]
+        trusted = security.authorize(self)
+        if not trusted and route.startswith("/api/"):
+            return self._json(
+                {
+                    "ok": False,
+                    "code": "unauthorized",
+                    "message": "只允许 ChatSeek 自己的界面调用本机接口。请通过桌面端打开，或使用带 token 的地址。",
+                },
+                401,
+            )
         try:
             if route == "/api/health":
                 return self._json(api.health())
@@ -962,12 +1351,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.agent_integration())
             if route == "/api/agent/config":
                 return self._json(api.agent_config_get())
+            if route == "/api/agent/context":
+                return self._json(api.agent_context(query))
             if route == "/api/agent/models":
                 return self._json(api.agent_models())
             if route == "/api/duplicates":
                 return self._json(api.duplicates())
             if route == "/api/dupes/exact":
                 return self._json(api.dupes_exact())
+            if route == "/api/dupes/similar":
+                return self._json(api.dupes_similar())
+            if route == "/api/similar":
+                return self._json(api.similar_to(query))
+            if route == "/api/space":
+                return self._json(api.space())
+            if route == "/api/summary":
+                return self._json(api.summary(query))
+            if route == "/api/convs":
+                return self._json(api.convs())
+            if route == "/api/marks":
+                return self._json(api.marks_export())
+            if route == "/api/cleanup/log":
+                return self._json(api.cleanup_log())
+            if route == "/api/device/list":
+                return self._json(api.device_list())
             if route == "/api/cleanup/summary":
                 return self._json(api.cleanup_summary())
             if route == "/api/progress":
@@ -1011,7 +1418,10 @@ class Handler(BaseHTTPRequestHandler):
                                    "messages": chat.messages(sid, limit=500)})
             if route.startswith("/api/"):
                 return self._json({"ok": False, "message": "未知接口"}, 404)
-            return self._static(route)
+            # 页面本身不下发任何数据，但带着 token 打开时顺手换成同站 cookie，
+            # 之后前端 fetch / <img> 就不用再带参数了。
+            extra = {"Set-Cookie": security.cookie_header()} if trusted else None
+            return self._static(route, extra)
         except Exception as exc:
             detail = traceback.format_exc(limit=4)
             try:
@@ -1024,6 +1434,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
+        if not security.authorize(self):
+            return self._json(
+                {
+                    "ok": False,
+                    "code": "unauthorized",
+                    "message": "只允许 ChatSeek 自己的界面调用本机接口。",
+                },
+                401,
+            )
         body = self._body()
         api: Api = self.server.api  # type: ignore[attr-defined]
         handlers = {
@@ -1052,9 +1471,20 @@ class Handler(BaseHTTPRequestHandler):
             "/api/cleanup/zero": api.cleanup_zero,
             "/api/cleanup/old": api.cleanup_old,
             "/api/cleanup/cache": api.cleanup_cache,
+            "/api/cleanup/restore": lambda: api.cleanup_restore(body),
+            "/api/cleanup/purge": lambda: api.cleanup_purge(body),
+            "/api/cleanup/ids": lambda: api.cleanup_ids(body),
+            "/api/marks": lambda: api.marks_set(body),
+            "/api/marks/import": lambda: api.marks_import(body),
+            "/api/device/export": lambda: api.device_export(body),
+            "/api/device/import": lambda: api.device_import(body),
+            "/api/phash/compute": lambda: api.phash_compute(body),
+            "/api/agent/chat/stream": lambda: api.agent_chat_stream(self, body),
             "/api/shutdown": lambda: {"ok": True},
         }
         handler = handlers.get(route)
+        if route == "/api/agent/chat/stream":
+            return api.agent_chat_stream(self, body)
         if not handler:
             return self._json({"ok": False, "message": "未知接口"}, 404)
         try:
@@ -1107,10 +1537,20 @@ class _Server(ThreadingHTTPServer):
 
 
 def serve(port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    security.ensure_token()
     api = Api()
     httpd = _Server((host, port), Handler)
     httpd.daemon_threads = True
     httpd.api = api  # type: ignore[attr-defined]
     api.base_url = f"http://{host}:{httpd.server_address[1]}"
+    try:
+        trash.prune()
+    except Exception:
+        pass
     threading.Thread(target=_key_watcher, name="wxs-key-watch", daemon=True).start()
+    if os.environ.get("WXS_NO_WATCH") not in ("1", "true"):
+        try:
+            watcher.start_if_enabled()
+        except Exception:
+            pass
     return httpd

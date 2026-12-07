@@ -28,6 +28,11 @@ const state = {
   chatCurrent: '',
   chatAccount: '',
   engine: '',
+  conv: '',
+  favOnly: false,
+  groupConv: false,
+  facets: [],
+  parsed: null,
   cloud: null,
   scanStartedAt: 0,
   scanMode: '',
@@ -36,7 +41,17 @@ const state = {
   changelog: null,
   agent: null,
   agentTab: 'quick',
-  assistant: { loaded: false, busy: false, pending: false, messages: [], config: null, models: [] },
+  assistant: {
+    loaded: false,
+    busy: false,
+    pending: false,
+    messages: [],
+    summary: '',
+    summaryUpTo: 0,
+    compactNote: '',
+    config: null,
+    models: [],
+  },
   justUpdated: false,
   previousVersion: '',
 }
@@ -133,16 +148,23 @@ function shortDir(dir) {
   return `…\\${parts.slice(-3).join('\\')}`
 }
 
+// 本机接口只认本进程的 token：页面带 ?token= 打开后，服务端会换成同站 cookie。
+// 这里同时支持 header 方式，便于浏览器直连或调试。
+const WXS_TOKEN = new URLSearchParams(location.search).get('token') || ''
+
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  })
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
+  if (WXS_TOKEN) headers['X-ChatSeek-Token'] = WXS_TOKEN
+  const response = await fetch(path, { ...options, headers })
   let data = null
   try {
     data = await response.json()
   } catch {
     data = {}
+  }
+  if (response.status === 401) {
+    data.message =
+      data.message || '本机接口拒绝了这次请求。请从桌面端打开 ChatSeek，或用带 token 的地址访问。'
   }
   if (!response.ok && !data.message) data.message = `请求失败（${response.status}）`
   return data
@@ -585,7 +607,12 @@ function setView(view, push = true) {
   $$('.nav-item').forEach((node) => node.classList.toggle('active', node.dataset.view === view))
   if (push && location.hash !== `#/${view}`) history.replaceState(null, '', `#/${view}`)
   if (view === 'overview') loadStats()
-  if (view === 'dupes') loadDuplicates()
+  if (view === 'dupes') {
+    loadDuplicates()
+    loadSimilarGroups()
+    loadCleanupLog()
+  }
+  if (view === 'space') loadSpace()
   if (view === 'chat' && !state.chatLoaded) loadChat()
   if (view === 'assistant') initAssistant()
   if (view === 'settings') loadCleanup()
@@ -742,6 +769,9 @@ async function runSearch(resetPage = true) {
     page: String(state.page),
     size: String(state.size),
   })
+  if (state.favOnly) params.set('fav', '1')
+  if (state.groupConv) params.set('group', 'conv')
+  if (state.conv) params.set('conv', state.conv)
   const data = await api(`/api/search?${params.toString()}`)
   if (!data || data.ok === false) {
     toast(data.message || '检索失败', 'error')
@@ -756,6 +786,8 @@ async function runSearch(resetPage = true) {
   state.total = data.total || 0
   state.pages = data.pages || 1
   state.engine = data.engine || ''
+  state.facets = data.facets || []
+  state.parsed = data.parsed || null
   renderResults()
 }
 
@@ -787,6 +819,31 @@ function renderResults() {
   $('#prevPage').disabled = state.page <= 1
   $('#nextPage').disabled = state.page >= state.pages
 
+  // 按会话聚合：顶部给出「哪个会话命中最多」，点一下只看这个会话
+  const facets = $('#convFacets')
+  if (facets) {
+    const rows = state.facets || []
+    const show = state.groupConv && rows.length
+    facets.hidden = !show
+    if (show) {
+      const active = state.conv || ''
+      facets.innerHTML =
+        `<button class="chip ${active ? '' : 'active'}" data-conv="">全部会话</button>` +
+        rows
+          .map(
+            (row) =>
+              `<button class="chip ${active === row.conv ? 'active' : ''}" data-conv="${esc(row.conv)}">${esc(row.label)}<b>${fmtNum(row.count)}</b></button>`,
+          )
+          .join('')
+      $$('[data-conv]', facets).forEach((btn) =>
+        btn.addEventListener('click', () => {
+          state.conv = btn.dataset.conv || ''
+          runSearch(true)
+        }),
+      )
+    }
+  }
+
   if (!state.items.length) {
     list.innerHTML = `
       <div class="empty">
@@ -810,12 +867,16 @@ function renderResults() {
       const meta = [
         `<span class="tag">${esc(item.category)}</span>`,
         ...badges,
+        item.conv_label ? `<span class="tag muted-tag">${esc(item.conv_label)}</span>` : '',
+        item.tags ? `<span class="tag green">${esc(item.tags)}</span>` : '',
         `<span>${fmtSize(item.size)}</span>`,
         '<span class="dot-sep"></span>',
         `<span>${esc(item.mtime_text || '未知时间')}</span>`,
         '<span class="dot-sep"></span>',
         `<span>${esc(accountLabel(item.account))}</span>`,
-      ].join('')
+      ]
+        .filter(Boolean)
+        .join('')
       const snippet = item.snippet
         ? `<div class="result-snippet">${highlight(item.snippet, q)}</div>`
         : item.category === '图片' && !item.thumb
@@ -826,20 +887,28 @@ function renderResults() {
         : item.cover
           ? `<img src="/api/preview?id=${item.id}" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:10px" />`
           : ''
+      const similarBtn =
+        item.category === '图片'
+          ? `<button class="icon-btn" data-act="similar" data-id="${item.id}" title="找相似图片">${icon('i-image')}</button>`
+          : ''
+      const remote = Boolean(item.remote)
+      const actions = remote
+        ? `<span class="tag amber">${esc(item.device || '其他设备')} · 只读</span>`
+        : `<button class="icon-btn ${item.fav ? 'fav-on' : ''}" data-act="fav" data-id="${item.id}" title="${item.fav ? '取消收藏' : '收藏'}">${icon('i-star')}</button>
+            ${similarBtn}
+            <button class="icon-btn" data-act="open" data-id="${item.id}" title="打开">${icon('i-open')}</button>
+            <button class="icon-btn" data-act="reveal" data-id="${item.id}" title="在资源管理器中定位">${icon('i-folder')}</button>
+            <button class="icon-btn" data-act="copy" data-id="${item.id}" title="复制路径">${icon('i-copy')}</button>`
       return `
-        <div class="result-card ${isSelected ? 'selected' : ''}" data-id="${item.id}">
-          <button class="check" data-check="${item.id}" aria-label="选择">${icon('i-check')}</button>
-          ${cover || `<span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>`}
+        <div class="result-card ${isSelected ? 'selected' : ''} ${remote ? 'is-remote' : ''}" data-id="${item.id}" data-remote="${remote ? '1' : '0'}">
+          ${remote ? '<span class="check placeholder"></span>' : `<button class="check" data-check="${item.id}" aria-label="选择">${icon('i-check')}</button>`}
+          ${remote ? `<span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>` : cover || `<span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>`}
           <div class="result-main">
             <div class="result-title"><span class="result-name">${highlight(item.display_name || item.name, q)}</span></div>
             ${snippet}
             <div class="result-meta">${meta}</div>
           </div>
-          <div class="result-actions">
-            <button class="icon-btn" data-act="open" data-id="${item.id}" title="打开">${icon('i-open')}</button>
-            <button class="icon-btn" data-act="reveal" data-id="${item.id}" title="在资源管理器中定位">${icon('i-folder')}</button>
-            <button class="icon-btn" data-act="copy" data-id="${item.id}" title="复制路径">${icon('i-copy')}</button>
-          </div>
+          <div class="result-actions">${actions}</div>
         </div>`
     })
     .join('')
@@ -848,12 +917,19 @@ function renderResults() {
     const id = Number(card.dataset.id)
     card.addEventListener('click', (event) => {
       if (event.target.closest('[data-check]') || event.target.closest('[data-act]')) return
+      if (card.dataset.remote === '1') {
+        toast('这是其他设备的文件，本机没有原文件')
+        return
+      }
       openDetail(id)
     })
-    $('[data-check]', card).addEventListener('click', (event) => {
-      event.stopPropagation()
-      toggleSelect(id)
-    })
+    const check = $('[data-check]', card)
+    if (check) {
+      check.addEventListener('click', (event) => {
+        event.stopPropagation()
+        toggleSelect(id)
+      })
+    }
   })
   $$('.result-actions [data-act]', list).forEach((btn) => {
     btn.addEventListener('click', (event) => {
@@ -863,8 +939,75 @@ function renderResults() {
       if (act === 'open') openFile(id)
       if (act === 'reveal') revealFile(id)
       if (act === 'copy') copyPath(id)
+      if (act === 'fav') toggleFav(id)
+      if (act === 'similar') openSimilarPanel(id)
     })
   })
+}
+
+async function toggleFav(id) {
+  const item = state.items.find((row) => row.id === id) || {}
+  const next = !item.fav
+  const data = await api('/api/marks', { method: 'POST', body: JSON.stringify({ id, fav: next }) })
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '收藏失败', 'error')
+    return
+  }
+  item.fav = Boolean(data.fav)
+  if (state.detailId === id) {
+    // 详情面板不改，回到列表即可
+  }
+  renderResults()
+  toast(next ? '已收藏' : '已取消收藏')
+}
+
+async function openSimilarPanel(id) {
+  const panel = $('#similarPanel')
+  if (!panel) return
+  const detail = $('#detailPanel')
+  if (detail && !detail.hidden) {
+    detail.hidden = true
+    state.detailId = null
+  }
+  panel.hidden = false
+  $('#overlay').hidden = false
+  $('#similarName').textContent = '正在比对画面指纹…'
+  $('#similarItems').innerHTML = ''
+  const data = await api(`/api/similar?id=${id}`)
+  if (!data || data.ok === false) {
+    $('#similarName').textContent = '无法比对'
+    $('#similarItems').innerHTML = `<div class="empty" style="padding:18px"><p>${esc((data && data.message) || '没有找到相似图片')}</p></div>`
+    return
+  }
+  const source = data.source || {}
+  $('#similarName').textContent = source.display_name || source.name || `文件 #${id}`
+  $('#similarHint').textContent = `按画面指纹比对，距离越小越像；最多显示 ${data.items ? data.items.length : 0} 个`
+  const items = data.items || []
+  if (!items.length) {
+    $('#similarItems').innerHTML = `<div class="empty" style="padding:18px"><p>没有找到画面相近的图片</p></div>`
+    return
+  }
+  $('#similarItems').innerHTML = items
+    .map(
+      (item) => `<div class="mini-row">
+        <img src="/api/preview?id=${item.id}" alt="" loading="lazy" class="mini-thumb" />
+        <div class="mini-main"><strong>${esc(item.name)}</strong><span>${esc(item.mtime_text || '')} · ${fmtSize(item.size)} · 相似度距离 ${item.distance}</span></div>
+        <button class="icon-btn" data-sim-open="${item.id}" title="打开">${icon('i-open')}</button>
+        <button class="icon-btn" data-sim-reveal="${item.id}" title="定位">${icon('i-folder')}</button>
+      </div>`,
+    )
+    .join('')
+  $$('[data-sim-open]', $('#similarItems')).forEach((btn) =>
+    btn.addEventListener('click', () => openFile(Number(btn.dataset.simOpen))),
+  )
+  $$('[data-sim-reveal]', $('#similarItems')).forEach((btn) =>
+    btn.addEventListener('click', () => revealFile(Number(btn.dataset.simReveal))),
+  )
+}
+
+function closeSimilarPanel() {
+  $('#similarPanel').hidden = true
+  $('#overlay').hidden = true
 }
 
 function toggleSelect(id) {
@@ -907,6 +1050,8 @@ async function openDetail(id) {
     return
   }
   state.detailId = id
+  const similar = $('#similarPanel')
+  if (similar && !similar.hidden) closeSimilarPanel()
   const panel = $('#detailPanel')
   panel.hidden = false
   $('#overlay').hidden = false
@@ -1008,6 +1153,78 @@ async function chooseFolder() {
   return value || null
 }
 
+async function chooseFile(options) {
+  if (window.wxs && window.wxs.chooseFile) {
+    return window.wxs.chooseFile(options || {})
+  }
+  const value = window.prompt('请输入文件完整路径')
+  return value || null
+}
+
+/* ------------------------------------------------------- 跨设备与收藏同步 */
+async function loadDeviceList() {
+  const box = $('#deviceList')
+  if (!box) return
+  const data = await api('/api/device/list')
+  const devices = (data && data.items) || []
+  box.innerHTML = devices.length
+    ? devices
+        .map(
+          (item) => `<div class="mini-row"><span class="type-icon files">${icon('i-layer')}</span>
+          <div class="mini-main"><strong>${esc(item.device)}</strong><span>${fmtNum(item.count)} 个文件 · ${fmtChatTime(item.imported_at)} 导入</span></div></div>`,
+        )
+        .join('')
+    : ''
+}
+
+async function deviceExport() {
+  const target = await chooseFolder()
+  if (!target) return
+  toast('正在生成索引快照…')
+  const data = await api('/api/device/export', { method: 'POST', body: JSON.stringify({ target }) })
+  toast(data && data.ok ? `已导出快照：${data.path}` : (data && data.message) || '导出失败', data && data.ok ? 'ok' : 'error')
+  if (data && data.ok) loadDeviceList()
+}
+
+async function deviceImport() {
+  const path = await chooseFile()
+  if (!path) return
+  toast('正在合并索引…')
+  const data = await api('/api/device/import', { method: 'POST', body: JSON.stringify({ path }) })
+  toast(data && data.ok ? `已导入 ${fmtNum(data.count || 0)} 条记录（来自 ${data.device || '其他设备'}）` : (data && data.message) || '导入失败', data && data.ok ? 'ok' : 'error')
+  if (data && data.ok) loadDeviceList()
+}
+
+async function marksExport() {
+  const data = await api('/api/marks')
+  if (!data || data.ok === false) {
+    toast('导出失败', 'error')
+    return
+  }
+  const items = data.items || []
+  if (!items.length) {
+    toast('还没有收藏与标签')
+    return
+  }
+  const blob = new Blob([JSON.stringify({ type: 'chatseek-marks', version: 1, items }, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `chatseek-marks-${new Date().toISOString().slice(0, 10)}.json`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+  toast(`已导出 ${items.length} 条收藏与标签`)
+}
+
+async function marksImport() {
+  const path = await chooseFile({ title: '选择收藏与标签文件', filters: [{ name: 'JSON', extensions: ['json'] }] })
+  if (!path) return
+  toast('正在导入收藏与标签…')
+  const data = await api('/api/marks/import', { method: 'POST', body: JSON.stringify({ path }) })
+  toast(data && data.ok ? `已匹配 ${fmtNum(data.applied || 0)} 条，未匹配 ${fmtNum(data.missing || 0)} 条` : (data && data.message) || '导入失败', data && data.ok ? 'ok' : 'error')
+  if (data && data.ok) runSearch(true)
+}
+
 async function exportFiles(ids) {
   if (!ids.length) {
     toast('请先选择文件', 'error')
@@ -1015,14 +1232,16 @@ async function exportFiles(ids) {
   }
   const target = await chooseFolder()
   if (!target) return
-  toast(`正在导出 ${ids.length} 个文件…`)
-  const data = await api('/api/export', { method: 'POST', body: JSON.stringify({ ids, target }) })
+  const layout = ($('#exportLayout') || {}).value || 'flat'
+  const zip = Boolean($('#exportZip') && $('#exportZip').checked)
+  toast(zip ? `正在打包 ${ids.length} 个文件…` : `正在导出 ${ids.length} 个文件…`)
+  const data = await api('/api/export', { method: 'POST', body: JSON.stringify({ ids, target, layout, zip }) })
   if (!data.ok) {
     toast(data.message || '导出失败', 'error')
     return
   }
   const failed = data.failed && data.failed.length ? `，${data.failed.length} 个失败` : ''
-  toast(`已导出 ${data.copied} 个文件${failed}`)
+  toast(zip ? `已打包 ${data.copied} 个文件：${data.target}${failed}` : `已导出 ${data.copied} 个文件${failed}`)
   track('export', { result: 'ok' })
 }
 
@@ -1116,6 +1335,228 @@ async function loadCleanup() {
   $('#cleanZeroBtn').disabled = !data.zero.count
   $('#cleanOldBtn').disabled = !data.old.count
   $('#cleanCacheBtn').disabled = !data.cache
+  loadCleanupLog()
+}
+
+/* ------------------------------------------------------- 相似图片 / 清理记录 */
+async function loadSimilarGroups() {
+  const box = $('#similarList')
+  if (!box) return
+  box.innerHTML = `<p class="muted" style="padding:10px 0">正在比对画面指纹…</p>`
+  const data = await api('/api/dupes/similar')
+  if (!data || data.ok === false) {
+    box.innerHTML = `<p class="muted">${esc((data && data.message) || '比对失败')}</p>`
+    return
+  }
+  if (!data.indexed) {
+    box.innerHTML = `<div class="mini-empty">还没有图片指纹。<button class="btn ghost sm" id="similarCompute">现在生成指纹</button></div>`
+    bindSimilarCompute()
+    return
+  }
+  const groups = data.groups || []
+  if (!groups.length) {
+    box.innerHTML = `<p class="muted" style="padding:6px 0">已比对 ${fmtNum(data.hashed || 0)} 张图片，没有发现画面高度相似的重复图</p>`
+    return
+  }
+  const wasted = groups.reduce((sum, g) => sum + (g.count - 1) * (g.size || 0), 0)
+  box.innerHTML =
+    `<p class="muted" style="padding:4px 0">${groups.length} 组相似图片，清理其余副本可释放约 ${fmtSize(wasted)}</p>` +
+    groups
+      .map((group, index) => {
+        const keep = group.items[0]
+        const remove = group.items.slice(1)
+        return `<div class="similar-group">
+          <div class="similar-thumbs">
+            ${group.items
+              .map(
+                (item, idx) => `<img src="/api/preview?id=${item.id}" alt="" loading="lazy" title="${esc(item.name)} · 距离 ${item.distance}" class="similar-thumb ${idx === 0 ? 'keep' : ''}" data-sim-item="${item.id}" />`,
+              )
+              .join('')}
+          </div>
+          <div class="similar-meta">
+            <strong>${group.count} 张 · ${fmtSize(keep.size)}</strong>
+            <span>保留最早的一张，其余 ${remove.length} 张可清理</span>
+          </div>
+          <div class="similar-actions">
+            <button class="btn ghost sm" data-sim-keep="${keep.id}">查看</button>
+            <button class="btn ghost sm" data-sim-clean="${index}">清理其余</button>
+          </div>
+        </div>`
+      })
+      .join('')
+  $$('[data-sim-item]', box).forEach((img) =>
+    img.addEventListener('click', () => openDetail(Number(img.dataset.simItem))),
+  )
+  $$('[data-sim-keep]', box).forEach((btn) =>
+    btn.addEventListener('click', () => openFile(Number(btn.dataset.simKeep))),
+  )
+  $$('[data-sim-clean]', box).forEach((btn) =>
+    btn.addEventListener('click', () => cleanSimilarGroup(groups[Number(btn.dataset.simClean)])),
+  )
+}
+
+function bindSimilarCompute() {
+  const btn = $('#similarCompute')
+  if (!btn) return
+  btn.addEventListener('click', async () => {
+    btn.disabled = true
+    btn.textContent = '生成中…'
+    const data = await api('/api/phash/compute', { method: 'POST', body: '{}' })
+    toast(data && data.ok ? `已生成 ${data.hashed || 0} 张图片指纹` : (data && data.message) || '生成失败', data && data.ok ? 'ok' : 'error')
+    loadSimilarGroups()
+  })
+}
+
+async function cleanSimilarGroup(group) {
+  const remove = group.items.slice(1).map((item) => item.id)
+  if (!remove.length) return
+  const ok = confirm(`把 ${remove.length} 张画面相似的图片移到回收站（保留 ${group.items[0].name}）？\n清理记录里可以还原。`)
+  if (!ok) return
+  const data = await api('/api/cleanup/ids', { method: 'POST', body: JSON.stringify({ ids: remove, reason: '相似图片' }) })
+  if (!data.ok) {
+    toast(data.message || '清理失败', 'error')
+    return
+  }
+  toast(`已清理 ${data.deleted} 张，释放 ${fmtSize(data.freed)}`)
+  await loadSimilarGroups()
+  loadCleanupLog()
+  loadStats()
+}
+
+async function loadCleanupLog() {
+  const box = $('#cleanupLog')
+  if (!box) return
+  const data = await api('/api/cleanup/log')
+  if (!data || data.ok === false) {
+    box.innerHTML = `<p class="muted">读取清理记录失败</p>`
+    return
+  }
+  const runs = data.items || []
+  if (!runs.length) {
+    box.innerHTML = `<p class="muted" style="padding:6px 0">还没有清理记录。清理的文件会先进隔离区，30 天内可还原。</p>`
+    return
+  }
+  box.innerHTML = runs
+    .map((run) => {
+      const restorable = Boolean(run.restorable)
+      return `<div class="log-row">
+        <div class="log-main">
+          <strong>${esc(run.reason || '清理')} · ${fmtNum(run.count)} 个</strong>
+          <span>${esc(run.time_text || '')} · ${fmtSize(run.size)}${restorable ? '' : ' · 已进回收站，无法在此还原'}</span>
+        </div>
+        ${restorable ? `<button class="btn ghost sm" data-restore="${esc(run.run_id)}">还原</button>` : ''}
+        <button class="btn ghost sm danger" data-purge="${esc(run.run_id)}">彻底删除</button>
+      </div>`
+    })
+    .join('')
+  $$('[data-restore]', box).forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      const data = await api('/api/cleanup/restore', { method: 'POST', body: JSON.stringify({ run: btn.dataset.restore }) })
+      if (!data.ok) {
+        toast(data.message || '还原失败', 'error')
+        btn.disabled = false
+        return
+      }
+      toast(`已还原 ${data.restored} 个文件`)
+      loadCleanupLog()
+      loadStats()
+    }),
+  )
+  $$('[data-purge]', box).forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      const ok = confirm('彻底删除后文件无法恢复，确定继续？')
+      if (!ok) return
+      const data = await api('/api/cleanup/purge', { method: 'POST', body: JSON.stringify({ run: btn.dataset.purge }) })
+      toast(data && data.ok ? '已彻底删除' : (data && data.message) || '删除失败', data && data.ok ? 'ok' : 'error')
+      loadCleanupLog()
+    }),
+  )
+}
+
+/* ---------------------------------------------------------------- 空间与周期 */
+async function loadSpace() {
+  const data = await api('/api/space')
+  if (!data || data.ok === false) return
+  state.space = data
+  const catCount = (name) => {
+    const row = (data.by_category || []).find((item) => item.category === name)
+    return row ? row.count : 0
+  }
+  $('#spaceStats').innerHTML = `
+    <div><b>${fmtNum(data.total)}</b><span>个文件已索引</span></div>
+    <div><b>${fmtSize(data.total_size)}</b><span>占用空间</span></div>
+    <div><b>${fmtNum(catCount('图片'))}</b><span>图片</span></div>
+    <div><b>${fmtNum(catCount('视频'))}</b><span>视频</span></div>
+    <div><b>${fmtNum(catCount('文档'))}</b><span>文档</span></div>`
+  const disks = data.disks || []
+  $('#spaceDisks').innerHTML = disks.length
+    ? disks
+        .map(
+          (disk) => `<div class="disk-row"><span>${esc(disk.name)}</span><div class="disk-bar"><i style="width:${Math.min(100, disk.percent)}%"></i></div><span>${fmtSize(disk.free)} 可用 / ${fmtSize(disk.total)}</span></div>`,
+        )
+        .join('')
+    : `<p class="muted">读不到磁盘信息</p>`
+  const largest = data.largest || []
+  $('#spaceLargest').innerHTML = largest.length
+    ? largest
+        .map(
+          (item) => `<div class="mini-row"><span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>
+            <div class="mini-main"><strong title="${esc(item.path)}">${esc(item.display_name || item.name)}</strong><span>${fmtSize(item.size)} · ${esc(item.mtime_text || '')}</span></div>
+            <button class="icon-btn" data-space-open="${item.id}" title="打开">${icon('i-open')}</button></div>`,
+        )
+        .join('')
+    : `<p class="muted">暂无数据</p>`
+  const stale = data.stale || []
+  $('#spaceStale').innerHTML = stale.length
+    ? stale
+        .map(
+          (item) => `<div class="mini-row"><span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>
+            <div class="mini-main"><strong title="${esc(item.path)}">${esc(item.display_name || item.name)}</strong><span>${esc(item.mtime_text || '')} 之后再没动过</span></div>
+            <button class="icon-btn" data-space-reveal="${item.id}" title="定位">${icon('i-folder')}</button></div>`,
+        )
+        .join('')
+    : `<p class="muted">没有超过一年的老文件</p>`
+  $$('[data-space-open]').forEach((btn) => btn.addEventListener('click', () => openFile(Number(btn.dataset.spaceOpen))))
+  $$('[data-space-reveal]').forEach((btn) => btn.addEventListener('click', () => revealFile(Number(btn.dataset.spaceReveal))))
+  loadSummary(state.period || 'week')
+}
+
+async function loadSummary(period) {
+  state.period = period || state.period || 'week'
+  $$('#summaryPeriod .seg-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.period === state.period))
+  const box = $('#summaryBox')
+  if (!box) return
+  box.innerHTML = `<p class="muted">统计中…</p>`
+  const data = await api(`/api/summary?period=${encodeURIComponent(state.period)}`)
+  if (!data || data.ok === false) {
+    box.innerHTML = `<p class="muted">统计失败</p>`
+    return
+  }
+  const byCat = data.by_category || []
+  const byConv = data.by_conv || []
+  const max = byCat.reduce((m, row) => Math.max(m, row.count), 1)
+  box.innerHTML = `
+    <div class="summary-head"><strong>${esc(data.period_label || '')}</strong><span>新增 ${fmtNum(data.total)} 个文件，共 ${fmtSize(data.total_size)}</span></div>
+    <div class="summary-bars">
+      ${
+        byCat.length
+          ? byCat
+              .map(
+                (row) => `<div class="bar-row"><span>${esc(row.category || row.label)}</span><div class="bar"><i style="width:${Math.round((row.count / max) * 100)}%"></i></div><b>${fmtNum(row.count)}</b></div>`,
+              )
+              .join('')
+          : `<p class="muted">这个时间段没有新文件</p>`
+      }
+    </div>
+    ${
+      byConv.length
+        ? `<div class="summary-convs">${byConv
+            .slice(0, 8)
+            .map((row) => `<span class="chip static">${esc(row.label)}<b>${fmtNum(row.count)}</b></span>`)
+            .join('')}</div>`
+        : ''
+    }`
 }
 
 /* ------------------------------------------------------------------ 设置 */
@@ -1166,6 +1607,9 @@ async function loadSettings() {
   state.settings = data.settings || {}
   $('#homePath').textContent = data.home || ''
   $('#scanOnStart').checked = !!state.settings.scan_on_start
+  const autoIndex = $('#autoIndex')
+  if (autoIndex) autoIndex.checked = state.settings.auto_index !== false
+  loadDeviceList()
   const qqKeyInput = $('#qqKeyInput')
   if (qqKeyInput) {
     qqKeyInput.value = ''
@@ -1526,6 +1970,55 @@ function assistantUpdateKeyHint(data) {
   if (optional) optional.textContent = local ? '本机可留空' : '远程必填'
 }
 
+/* ---------------- 上下文预算 / 1M 开关 ---------------- */
+function assistantContextText(info) {
+  if (!info) return '按模型能力自动判断。'
+  const size = (value) => {
+    const n = Number(value) || 0
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
+    return `${Math.round(n / 1000)}K`
+  }
+  let text = `当前模型 ${info.label || info.model}：上限约 ${size(info.max_tokens)}，本次按 ${size(info.tokens)} 使用`
+  if (info.prefer_big && info.supports_1m) text += '（1M 长上下文已开启）'
+  else if (info.prefer_big && info.capped) text += '；这个模型不支持 1M，已按它自己的上限走'
+  else text += '（长上下文关闭，按常规预算走）'
+  return text
+}
+
+function assistantUpdateContextHint(info) {
+  const hint = $('#assistantContextHint')
+  if (hint) hint.textContent = assistantContextText(info)
+}
+
+let assistantContextTimer = null
+function assistantWatchContext() {
+  const refresh = () => {
+    clearTimeout(assistantContextTimer)
+    assistantContextTimer = setTimeout(async () => {
+      const model = (($('#assistantModel') || {}).value || '').trim()
+      const base = (($('#assistantBaseUrl') || {}).value || '').trim()
+      const big = Boolean($('#assistantLongContext') && $('#assistantLongContext').checked)
+      const data = await api(
+        `/api/agent/context?model=${encodeURIComponent(model)}&base_url=${encodeURIComponent(base)}&big=${big ? '1' : '0'}`,
+      )
+      if (data && data.ok !== false) assistantUpdateContextHint(data)
+    }, 260)
+  }
+  for (const id of ['assistantModel', 'assistantBaseUrl']) {
+    const node = document.getElementById(id)
+    if (node && !node.dataset.ctxBound) {
+      node.dataset.ctxBound = '1'
+      node.addEventListener('input', refresh)
+      node.addEventListener('change', refresh)
+    }
+  }
+  const toggle = $('#assistantLongContext')
+  if (toggle && !toggle.dataset.ctxBound) {
+    toggle.dataset.ctxBound = '1'
+    toggle.addEventListener('change', refresh)
+  }
+}
+
 function assistantFillModels(models) {
   const list = $('#assistantModelOptions')
   const select = $('#assistantModelSelect')
@@ -1586,9 +2079,12 @@ async function loadAssistantModels(showToast = false) {
 
 function assistantLoadMessages() {
   try {
-    const raw = JSON.parse(localStorage.getItem(ASSISTANT_STORE) || '[]')
-    if (!Array.isArray(raw)) return []
-    return raw
+    const raw = JSON.parse(localStorage.getItem(ASSISTANT_STORE) || 'null')
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.messages) ? raw.messages : [])
+    state.assistant.summary = raw && !Array.isArray(raw) && typeof raw.summary === 'string' ? raw.summary : ''
+    state.assistant.summaryUpTo = raw && !Array.isArray(raw) ? Math.max(0, Number(raw.summaryUpTo) || 0) : 0
+    if (state.assistant.summaryUpTo > list.length) state.assistant.summaryUpTo = 0
+    return list
       .filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string')
       .slice(-30)
       .map((item) => ({
@@ -1605,8 +2101,16 @@ function assistantLoadMessages() {
 
 function assistantSaveMessages() {
   try {
-    const keep = state.assistant.messages.slice(-30)
-    localStorage.setItem(ASSISTANT_STORE, JSON.stringify(keep))
+    const all = state.assistant.messages
+    const keep = all.slice(-30)
+    const cut = Math.max(0, all.length - keep.length)
+    const payload = {
+      messages: keep,
+      summary: state.assistant.summary || '',
+      // 被截掉的部分已经在摘要里了，游标跟着前移
+      summaryUpTo: Math.max(0, Math.min(keep.length, (state.assistant.summaryUpTo || 0) - cut)),
+    }
+    localStorage.setItem(ASSISTANT_STORE, JSON.stringify(payload))
   } catch {
     /* 本地存储满了也不影响对话 */
   }
@@ -1616,8 +2120,9 @@ function assistantFileCards(files) {
   if (!files || !files.length) return ''
   const cards = files
     .map((item) => {
-      const thumb = item.preview_url
-        ? `<img src="${esc(item.preview_url)}" loading="lazy" alt="" />`
+      const source = item.preview_url || (item.id ? `/api/preview?id=${item.id}` : '')
+      const thumb = source
+        ? `<img src="${esc(source)}" loading="lazy" alt="" />`
         : `<div class="file-icon">${icon(ICONS[item.category] || 'i-doc')}</div>`
       const actions = item.id
         ? `<button type="button" data-assistant-open="${esc(item.id)}">打开</button><button type="button" data-assistant-reveal="${esc(item.id)}">定位</button>`
@@ -1628,13 +2133,36 @@ function assistantFileCards(files) {
   return `<div class="assistant-files">${cards}</div>`
 }
 
-function assistantBubble(message) {
-  const chips = (message.trace || [])
-    .map((item) => `<span class="${item.ok === false ? 'err' : ''}">${esc(item.name)} · ${esc(item.summary || '')}</span>`)
+/** 正文里的 [[file:12]] → 可点开的引用卡片 */
+function assistantText(text) {
+  return esc(text || '').replace(
+    /\[\[file:(\d+)\]\]/g,
+    (_, id) => `<button type="button" class="assistant-cite" data-assistant-open="${id}">${icon('i-doc')}文件 #${id}</button>`,
+  )
+}
+
+/** 工具调用：默认收起，点开能看到参数与结果摘要 */
+function assistantTools(trace) {
+  if (!trace || !trace.length) return ''
+  const rows = trace
+    .map((item) => {
+      const args = item.args
+        ? Object.entries(item.args)
+            .filter(([, value]) => value !== '' && value !== null && value !== undefined)
+            .slice(0, 5)
+            .map(([key, value]) => `${key}=${String(Array.isArray(value) ? value.join(',') : value).slice(0, 48)}`)
+            .join(' ')
+        : ''
+      return `<li class="${item.ok === false ? 'err' : ''}"><b>${esc(item.name)}</b>${args ? `<code>${esc(args)}</code>` : ''}<span>${esc(item.summary || '')}</span></li>`
+    })
     .join('')
+  return `<details class="assistant-tools"><summary>${icon('i-search')}调用了 ${trace.length} 次工具</summary><ul>${rows}</ul></details>`
+}
+
+function assistantBubble(message) {
   return `<div class="assistant-msg ${message.role === 'user' ? 'user' : 'assistant'}">
     <div class="assistant-avatar">${message.role === 'user' ? '你' : icon('i-spark')}</div>
-    <div class="assistant-bubble ${message.error ? 'error' : ''}">${esc(message.content)}${chips ? `<div class="assistant-trace">${chips}</div>` : ''}${assistantFileCards(message.files)}</div>
+    <div class="assistant-bubble ${message.error ? 'error' : ''} ${message.streaming ? 'streaming' : ''}">${message.role === 'user' ? esc(message.content) : assistantText(message.content)}${assistantTools(message.trace)}${assistantFileCards(message.files)}</div>
   </div>`
 }
 
@@ -1643,11 +2171,20 @@ function renderAssistant() {
   const empty = $('#assistantEmpty')
   if (!wrap) return
   const messages = state.assistant.messages || []
-  const pending = state.assistant.pending
+  const current = state.assistant.current
+  const pending = state.assistant.pending && !current
     ? `<div class="assistant-msg assistant"><div class="assistant-avatar">${icon('i-spark')}</div><div class="assistant-bubble pending">正在本机检索 <span class="assistant-dots"><i></i><i></i><i></i></span></div></div>`
     : ''
-  if (empty) empty.hidden = Boolean(messages.length || pending)
-  wrap.innerHTML = messages.map(assistantBubble).join('') + pending
+  const live = current
+    ? `<div class="assistant-msg assistant"><div class="assistant-avatar">${icon('i-spark')}</div><div class="assistant-bubble streaming">${
+        current.content ? assistantText(current.content) : '<span class="muted">正在理解你的问题…</span>'
+      }${assistantTools(current.trace)}${assistantFileCards(current.files)}</div></div>`
+    : ''
+  if (empty) empty.hidden = Boolean(messages.length || pending || live)
+  const summaryNote = state.assistant.summary
+    ? `<details class="assistant-summary"><summary>${icon('i-layer')}较早的对话已压缩成摘要${state.assistant.compactNote ? ` · ${esc(state.assistant.compactNote)}` : ''}</summary><pre>${esc(state.assistant.summary)}</pre></details>`
+    : ''
+  wrap.innerHTML = summaryNote + messages.map(assistantBubble).join('') + live + pending
   const chat = $('#assistantChat')
   if (chat) {
     requestAnimationFrame(() => {
@@ -1666,6 +2203,10 @@ async function loadAssistantConfig() {
   if (base) base.value = data.base_url || ''
   if (model) model.value = data.model || ''
   if (key) key.value = ''
+  const longContext = $('#assistantLongContext')
+  if (longContext) longContext.checked = Boolean(data.context_1m)
+  assistantUpdateContextHint(data.context)
+  assistantWatchContext()
   const hint = $('#assistantKeyHint')
   if (hint) hint.textContent = data.has_key ? `已保存 Key：${data.key_masked}` : data.local ? '本机模型：API Key 可以留空' : '远程模型：需要填写 API Key'
   const sub = $('#assistantSub')
@@ -1709,6 +2250,7 @@ async function saveAssistantConfig(showToast = true) {
     model,
     temperature: 0.3,
     max_steps: 8,
+    context_1m: Boolean($('#assistantLongContext') && $('#assistantLongContext').checked),
   }
   if (key.trim()) body.api_key = key.trim()
   const data = await api('/api/agent/config', { method: 'POST', body: JSON.stringify(body) })
@@ -1767,7 +2309,11 @@ async function initAssistant() {
 }
 
 async function sendAssistant(presetText) {
-  if (state.assistant.busy) return
+  // 正在回答时再点一次 = 停止
+  if (state.assistant.busy) {
+    if (state.assistant.abort) state.assistant.abort.abort()
+    return
+  }
   const input = $('#assistantInput')
   const text = String(presetText !== undefined ? presetText : (input && input.value) || '').trim()
   if (!text) return
@@ -1786,54 +2332,192 @@ async function sendAssistant(presetText) {
   state.assistant.messages.push({ role: 'user', content: text })
   state.assistant.busy = true
   state.assistant.pending = true
+  state.assistant.current = { content: '', trace: [], files: [] }
   assistantSaveMessages()
   renderAssistant()
   const button = $('#assistantSend')
-  if (button) button.disabled = true
+  if (button) {
+    button.disabled = false
+    button.classList.add('stop')
+    button.textContent = '停止'
+  }
 
+  const covered = Math.min(state.assistant.summaryUpTo || 0, state.assistant.messages.length)
   const history = state.assistant.messages
+    .slice(covered)
     .filter((item) => item.role === 'user' || item.role === 'assistant')
-    .slice(-24)
+    .slice(-60)
     .map((item) => ({ role: item.role, content: item.content }))
+  const summary = state.assistant.summary || ''
+
+  const controller = new AbortController()
+  state.assistant.abort = controller
+  let paintPending = false
+  const paint = () => {
+    if (paintPending) return
+    paintPending = true
+    requestAnimationFrame(() => {
+      paintPending = false
+      renderAssistant()
+    })
+  }
+
+  const finish = (message) => {
+    state.assistant.messages.push(message)
+    state.assistant.current = null
+  }
 
   try {
-    const data = await api('/api/agent/chat', {
+    const headers = { 'Content-Type': 'application/json' }
+    if (WXS_TOKEN) headers['X-ChatSeek-Token'] = WXS_TOKEN
+    const response = await fetch('/api/agent/chat/stream', {
       method: 'POST',
-      body: JSON.stringify({ messages: history }),
+      headers,
+      body: JSON.stringify({ messages: history, summary }),
+      signal: controller.signal,
     })
-    if (!data || data.ok === false) {
-      if (data && data.code === 'need_config') assistantShowConfig(true)
-      state.assistant.messages.push({
-        role: 'assistant',
-        content: (data && data.message) || '请求失败，请稍后重试',
-        error: true,
-      })
-    } else {
-      state.assistant.messages.push({
-        role: 'assistant',
-        content: data.message || '',
-        trace: Array.isArray(data.trace) ? data.trace : [],
-        files: Array.isArray(data.files) ? data.files : [],
-      })
+    if (!response.ok || !response.body) {
+      const detail = await response.json().catch(() => ({}))
+      throw new Error(detail.message || `接口返回 ${response.status}`)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index = buffer.indexOf('\n\n')
+      while (index >= 0) {
+        const chunk = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        const line = chunk.split('\n').find((row) => row.startsWith('data:'))
+        if (line) {
+          const payload = line.slice(5).trim()
+          if (payload === '[DONE]') {
+            index = -1
+            buffer = ''
+            break
+          }
+          try {
+            handleAssistantEvent(JSON.parse(payload), finish, paint)
+          } catch {
+            /* 单条事件解析失败不影响后面的内容 */
+          }
+        }
+        index = buffer.indexOf('\n\n')
+      }
     }
   } catch (error) {
-    state.assistant.messages.push({
-      role: 'assistant',
-      content: error.message || '网络请求失败，请检查模型配置或稍后重试',
-      error: true,
-    })
+    if (error && error.name === 'AbortError') {
+      finish({
+        role: 'assistant',
+        content: (state.assistant.current && state.assistant.current.content) || '已停止。',
+        trace: (state.assistant.current && state.assistant.current.trace) || [],
+        files: (state.assistant.current && state.assistant.current.files) || [],
+      })
+    } else {
+      if (state.assistant.config && state.assistant.config.code === 'need_config') assistantShowConfig(true)
+      finish({ role: 'assistant', content: error.message || '网络请求失败，请检查模型配置或稍后重试', error: true })
+    }
   } finally {
+    state.assistant.abort = null
     state.assistant.busy = false
     state.assistant.pending = false
+    if (state.assistant.current) {
+      const leftover = state.assistant.current
+      finish({
+        role: 'assistant',
+        content: leftover.content || '（没有收到模型回复）',
+        trace: leftover.trace,
+        files: leftover.files,
+        error: !leftover.content,
+      })
+    }
     assistantSaveMessages()
     renderAssistant()
-    if (button) button.disabled = false
+    if (button) {
+      button.disabled = false
+      button.classList.remove('stop')
+      button.textContent = '发送'
+    }
     if (input) input.focus()
   }
 }
 
+function handleAssistantEvent(event, finish, paint) {
+  const current = state.assistant.current
+  if (!current) return
+  if (event.type === 'delta') {
+    current.content += event.text || ''
+    paint()
+    return
+  }
+  if (event.type === 'tool_start') {
+    current.trace.push({ name: event.name, args: event.args, ok: true, summary: '执行中…', running: true })
+    paint()
+    return
+  }
+  if (event.type === 'tool') {
+    for (let index = current.trace.length - 1; index >= 0; index -= 1) {
+      if (current.trace[index].running && current.trace[index].name === event.name) {
+        current.trace[index] = { name: event.name, args: event.args, ok: event.ok, summary: event.summary }
+        break
+      }
+    }
+    if (event.files && event.files.length) {
+      for (const item of event.files) {
+        if (!current.files.some((row) => row.id === item.id)) current.files.push(item)
+      }
+    }
+    paint()
+    return
+  }
+  if (event.type === 'note') {
+    toast(event.message || '上下文已压缩')
+    return
+  }
+  if (event.type === 'compact') {
+    applyAssistantCompact(event)
+    paint()
+    return
+  }
+  if (event.type === 'error') {
+    if (event.code === 'need_config') assistantShowConfig(true)
+    finish({ role: 'assistant', content: event.message || '对话失败', error: true })
+    state.assistant.current = null
+    return
+  }
+  if (event.type === 'done') {
+    const content = event.message || current.content
+    if (event.compact && event.compact.summary) applyAssistantCompact(event.compact)
+    finish({
+      role: 'assistant',
+      content,
+      trace: Array.isArray(event.trace) ? event.trace : current.trace,
+      files: Array.isArray(event.files) && event.files.length ? event.files : current.files,
+      citations: Array.isArray(event.citations) ? event.citations : [],
+    })
+    state.assistant.current = null
+    paint()
+  }
+}
+
+/** 后端把早期对话总结成摘要：记住摘要与「已覆盖到哪条」，下次只发改摘要之后的原文 */
+function applyAssistantCompact(info) {
+  if (!info || !info.summary) return
+  const keep = Math.max(0, Number(info.keep_ua != null ? info.keep_ua : info.keep) || 0)
+  state.assistant.summary = String(info.summary)
+  state.assistant.summaryUpTo = Math.max(0, state.assistant.messages.length - Math.min(keep, state.assistant.messages.length))
+  state.assistant.compactNote = info.dropped ? `已整理 ${info.dropped} 条` : '已整理较早内容'
+  assistantSaveMessages()
+}
+
 function clearAssistant() {
   state.assistant.messages = []
+  state.assistant.summary = ''
+  state.assistant.summaryUpTo = 0
+  state.assistant.compactNote = ''
   state.assistant.pending = false
   assistantSaveMessages()
   renderAssistant()
@@ -2159,6 +2843,7 @@ function bindEvents() {
   $('#assistantSaveBtn').addEventListener('click', () => saveAssistantConfig(true))
   $('#assistantTestBtn').addEventListener('click', testAssistantConfig)
   $('#assistantClearKey').addEventListener('click', async () => {
+    if (!window.confirm('确定清除本机保存的 API Key？清除后需要重新填写。')) return
     const data = await api('/api/agent/config', {
       method: 'POST',
       body: JSON.stringify({ clear_key: true }),
@@ -2264,6 +2949,7 @@ function bindEvents() {
     if (event.key === 'Escape') {
       if (!$('#agentModal').hidden) closeAgent()
       else if (!$('#changelogModal').hidden) closeChangelog()
+      else if (!$('#similarPanel').hidden) closeSimilarPanel()
       else if (!$('#detailPanel').hidden) closeDetail()
     }
   })
@@ -2304,8 +2990,9 @@ function bindEvents() {
     }
   })
   $('#selectAllBtn').addEventListener('click', () => {
-    const all = state.items.every((item) => state.selected.has(item.id))
-    state.items.forEach((item) => (all ? state.selected.delete(item.id) : state.selected.add(item.id)))
+    const selectable = state.items.filter((item) => !item.remote)
+    const all = selectable.length > 0 && selectable.every((item) => state.selected.has(item.id))
+    selectable.forEach((item) => (all ? state.selected.delete(item.id) : state.selected.add(item.id)))
     renderResults()
   })
   $('#clearSelection').addEventListener('click', () => {
@@ -2313,6 +3000,46 @@ function bindEvents() {
     renderResults()
   })
   $('#exportBtn').addEventListener('click', () => exportFiles([...state.selected]))
+
+  const favOnly = $('#favOnly')
+  if (favOnly) {
+    favOnly.addEventListener('change', () => {
+      state.favOnly = favOnly.checked
+      runSearch(true)
+    })
+  }
+  const groupConv = $('#groupConv')
+  if (groupConv) {
+    groupConv.addEventListener('change', () => {
+      state.groupConv = groupConv.checked
+      if (!groupConv.checked) state.conv = ''
+      runSearch(true)
+    })
+  }
+  const similarRefresh = $('#similarRefresh')
+  if (similarRefresh) similarRefresh.addEventListener('click', loadSimilarGroups)
+  const closeSimilar = $('#closeSimilar')
+  if (closeSimilar) closeSimilar.addEventListener('click', closeSimilarPanel)
+  const overlay = $('#overlay')
+  if (overlay) overlay.addEventListener('click', () => { if (!$('#similarPanel').hidden) closeSimilarPanel() })
+  $$('#summaryPeriod .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => loadSummary(btn.dataset.period))
+  })
+  const autoIndex = $('#autoIndex')
+  if (autoIndex) {
+    autoIndex.addEventListener('change', async () => {
+      const data = await api('/api/settings', { method: 'POST', body: JSON.stringify({ auto_index: autoIndex.checked }) })
+      toast(data && data.ok !== false ? (autoIndex.checked ? '后台索引已开启' : '后台索引已关闭') : '保存失败', data && data.ok !== false ? 'ok' : 'error')
+    })
+  }
+  const deviceExportBtn = $('#deviceExportBtn')
+  if (deviceExportBtn) deviceExportBtn.addEventListener('click', deviceExport)
+  const deviceImportBtn = $('#deviceImportBtn')
+  if (deviceImportBtn) deviceImportBtn.addEventListener('click', deviceImport)
+  const marksExportBtn = $('#marksExportBtn')
+  if (marksExportBtn) marksExportBtn.addEventListener('click', marksExport)
+  const marksImportBtn = $('#marksImportBtn')
+  if (marksImportBtn) marksImportBtn.addEventListener('click', marksImport)
 
   $('#refreshDupes').addEventListener('click', () => loadDuplicates(false))
   $('#verifyDupes').addEventListener('click', async () => {
@@ -2555,7 +3282,7 @@ async function boot() {
     $('#clearSearch').hidden = false
   }
   const hash = (location.hash || '').replace('#/', '')
-  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'settings'].includes(hash) ? hash : 'overview'
+  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'space', 'settings'].includes(hash) ? hash : 'overview'
   setView(initialView, false)
   const initialId = Number(params.get('id') || 0)
   if (initialId) await openDetail(initialId)

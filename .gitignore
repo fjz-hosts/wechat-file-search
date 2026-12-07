@@ -19,9 +19,19 @@ desktop/electron/*.log
 .env
 *.local
 
+# 更新包签名私钥：只留在发布机器上，绝不入库
+desktop/.signing/
+
 # 部署上下文（只含 projectId / region 等非敏感值）
 .tmp/
 
 # 工具缓存
 .codegraph/
 .trae-html-share-packages/
+
+# 宣传片工程：只留脚本与页面，渲染产物和素材不入库
+video/audio/
+video/build/
+video/out/
+video/bgm.wav
+video/voice_raw.wav

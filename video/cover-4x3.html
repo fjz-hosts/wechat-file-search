@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>
+  /* B 站封面以 4:3 为主展示，16:9 由平台居中裁切。
+     关键信息都在中间 16:9 安全区（上下各让出 ~112px）。 */
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1200px;height:900px;overflow:hidden;background:#05070C}
+  body{font-family:"HarmonyOS Sans SC","Microsoft YaHei",sans-serif;color:#EAF0FF;-webkit-font-smoothing:antialiased}
+  .bg i{position:absolute;border-radius:50%;filter:blur(80px)}
+  .b1{width:760px;height:760px;left:-260px;top:-320px;background:radial-gradient(circle,rgba(43,217,123,.42),transparent 70%)}
+  .b2{width:760px;height:760px;right:-260px;bottom:-300px;background:radial-gradient(circle,rgba(53,210,255,.26),transparent 70%)}
+  .grid{position:absolute;inset:0;opacity:.40;background-image:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px);background-size:64px 64px;-webkit-mask-image:radial-gradient(ellipse 80% 70% at 50% 45%,#000 30%,transparent 85%)}
+  .left{position:absolute;left:62px;top:172px;width:560px}
+  .brand{display:flex;align-items:center;gap:10px;font-size:15px;letter-spacing:3.5px;color:#8D96B4;font-weight:600}
+  .dot{width:9px;height:9px;border-radius:50%;background:linear-gradient(135deg,#2BD97B,#35D2FF)}
+  h1{font-size:62px;line-height:1.16;font-weight:900;letter-spacing:-1.5px;margin-top:26px}
+  .grad{background:linear-gradient(100deg,#7DEFB4,#59DCFF 70%);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{font-size:19px;color:#A6B0CE;margin-top:24px;line-height:1.6}
+  .chips{display:flex;gap:10px;margin-top:24px;flex-wrap:wrap}
+  .chip{padding:9px 15px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);font-size:14px;color:#C7D0EA}
+  .stats{display:flex;gap:12px;margin-top:38px}
+  .stat{padding:12px 18px;border-radius:14px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.10)}
+  .stat b{display:block;font-size:25px;font-weight:800;background:linear-gradient(100deg,#7DEFB4,#6FE3FF);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .stat span{font-size:12px;color:#8C96B4}
+
+  .win{position:absolute;border-radius:14px;overflow:hidden;background:#0C1119;border:1px solid rgba(255,255,255,.14);
+    box-shadow:0 40px 90px rgba(0,0,0,.7)}
+  .win .bar{height:30px;display:flex;align-items:center;gap:6px;padding:0 12px;background:#101620;border-bottom:1px solid rgba(255,255,255,.08)}
+  .win .bar i{width:8px;height:8px;border-radius:50%;background:#2C3444;display:block}
+  .win .bar em{margin-left:auto;font-style:normal;font-size:12px;color:#6F7A92}
+  .win img{width:100%;display:block}
+  .w1{right:36px;top:196px;width:520px;transform:rotate(1.6deg)}
+  .w2{right:150px;top:492px;width:404px;transform:rotate(-1.4deg)}
+  .tag{position:absolute;left:596px;top:424px;padding:11px 18px;border-radius:12px;background:rgba(9,14,20,.9);
+    border:1px solid rgba(43,217,123,.4);font-size:18px;font-weight:800;color:#DFF8EA;box-shadow:0 20px 50px rgba(0,0,0,.6)}
+  .tag span{color:#7DEFB4}
+  .foot{position:absolute;left:62px;bottom:42px;font-size:14px;color:#69728E}
+</style></head>
+<body>
+  <div class="bg"><i class="b1"></i><i class="b2"></i></div>
+  <div class="grid"></div>
+  <div class="left">
+    <div class="brand"><span class="dot"></span>WESEEK · WINDOWS 桌面端</div>
+    <h1>微信里的每份文件<br><span class="grad">都能搜到</span></h1>
+    <div class="sub">附件名、文档正文、聊天图片一次全搜</div>
+    <div class="chips"><span class="chip">全文检索</span><span class="chip">离线 OCR</span><span class="chip">重复文件清理</span></div>
+    <div class="stats">
+      <div class="stat"><b>477</b><span>份附件</span></div>
+      <div class="stat"><b>148</b><span>份正文已索引</span></div>
+      <div class="stat"><b>33 MB</b><span>可释放空间</span></div>
+    </div>
+  </div>
+  <div class="win w1"><div class="bar"><i></i><i></i><i></i><em>文件检索 · 全文索引</em></div><img src="assets/shots/02-search.png"></div>
+  <div class="win w2"><div class="bar"><i></i><i></i><i></i><em>重复文件 · 指纹比对</em></div><img src="assets/shots/04-dupes.png"></div>
+  <div class="tag">搜「闭环控制」 · <span>25 条命中</span></div>
+  <div class="foot">WeSeek v1.4.3 · 演示数据来自本机真实索引</div>
+</body></html>

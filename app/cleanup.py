@@ -1,35 +1,15 @@
-"""清理：逐字节校验重复文件，删除走系统回收站；附带零字节、陈旧大文件与缓存清理。"""
+"""清理：逐字节校验重复文件，删除前先进隔离区（可一键还原）；附带零字节、
+陈旧大文件与缓存清理。"""
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import os
 import time
-from ctypes import wintypes as wt
 from pathlib import Path
 
-from . import db, paths
+from . import db, paths, trash
 
 CHUNK = 4 * 1024 * 1024
-
-FO_DELETE = 3
-FOF_SILENT = 0x0004
-FOF_NOCONFIRMATION = 0x0010
-FOF_ALLOWUNDO = 0x0040
-FOF_NOERRORUI = 0x0400
-
-
-class _SHFILEOPSTRUCTW(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", wt.HWND),
-        ("wFunc", wt.UINT),
-        ("pFrom", ctypes.c_wchar_p),
-        ("pTo", ctypes.c_wchar_p),
-        ("fFlags", ctypes.c_ushort),
-        ("fAnyOperationsAborted", wt.BOOL),
-        ("hNameMappings", ctypes.c_void_p),
-        ("lpszProgressTitle", ctypes.c_wchar_p),
-    ]
 
 
 def sha256_file(path: Path) -> str:
@@ -41,31 +21,6 @@ def sha256_file(path: Path) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _recycle(paths_to_delete: list[str]) -> tuple[int, list[str]]:
-    """移到回收站。返回 (成功数, 失败路径)。"""
-    ok, failed = 0, []
-    existing = [p for p in paths_to_delete if Path(p).exists()]
-    for path in paths_to_delete:
-        if not Path(path).exists():
-            failed.append(path)
-    for i in range(0, len(existing), 32):
-        batch = existing[i : i + 32]
-        joined = "\0".join(batch) + "\0\0"
-        op = _SHFILEOPSTRUCTW()
-        op.wFunc = FO_DELETE
-        op.pFrom = joined
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
-        try:
-            code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-        except Exception:
-            code = -1
-        if code == 0 and not op.fAnyOperationsAborted:
-            ok += len(batch)
-        else:
-            failed.extend(batch)
-    return ok, failed
 
 
 def exact_duplicates(limit: int = 200, platform: str = "") -> dict:
@@ -108,6 +63,7 @@ def cleanup_duplicates(actions: list[dict]) -> dict:
     kept = 0
     failed: list[str] = []
     skipped: list[str] = []
+    pending: list[dict] = []
     for action in actions:
         keep_id = int(action.get("keep") or 0)
         remove_ids = [int(x) for x in (action.get("remove") or [])]
@@ -120,7 +76,7 @@ def cleanup_duplicates(actions: list[dict]) -> dict:
         except Exception as exc:
             skipped.append(f"读取失败：{exc}")
             continue
-        targets: list[tuple[int, str]] = []
+        targets: list[dict] = []
         for file_id in remove_ids:
             row = db.get_file(file_id)
             if not row or file_id == keep_id:
@@ -136,17 +92,16 @@ def cleanup_duplicates(actions: list[dict]) -> dict:
             except Exception:
                 skipped.append(f"读取失败，已跳过：{row['name']}")
                 continue
-            targets.append((file_id, str(path)))
-        if not targets:
-            continue
-        ok_count, bad = _recycle([p for _, p in targets])
-        good_ids = [fid for fid, p in targets if p not in bad]
-        if good_ids:
-            db.remove_files(good_ids)
-            deleted += len(good_ids)
+            targets.append(row)
+        if targets:
             kept += 1
-            freed += keeper["size"] * len(good_ids)
-        failed.extend(bad)
+            pending.extend(targets)
+
+    if pending:
+        result = trash.quarantine(pending, reason="重复文件")
+        deleted = int(result.get("deleted") or 0)
+        freed = int(result.get("freed") or 0)
+        failed.extend(result.get("failed") or [])
     return {
         "ok": True,
         "deleted": deleted,
@@ -214,15 +169,12 @@ def clear_cache() -> dict:
     return {"ok": True, "removed": removed, "freed": freed}
 
 
-def cleanup_ids(ids: list[int]) -> dict:
+def cleanup_ids(ids: list[int], reason: str = "清理") -> dict:
     rows = []
     for file_id in ids:
         row = db.get_file(int(file_id))
         if row:
             rows.append(row)
-    ok, failed = _recycle([r["path"] for r in rows])
-    good = [r["id"] for r in rows if r["path"] not in failed]
-    if good:
-        db.remove_files(good)
-    freed = sum(r["size"] for r in rows if r["path"] not in failed)
-    return {"ok": True, "deleted": len(good), "freed": freed, "failed": failed}
+    if not rows:
+        return {"ok": True, "deleted": 0, "freed": 0, "failed": [], "restorable": True}
+    return trash.quarantine(rows, reason=reason)

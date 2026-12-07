@@ -314,36 +314,85 @@ def _ym_of(rel_parts: tuple[str, ...]) -> str:
     return ""
 
 
+_HEX32 = re.compile(r"^[0-9a-f]{32}$", re.I)
+
+
+def _conv_of(rel_parts: tuple[str, ...]) -> str:
+    """4.x 的 msg/attach/<32 位 md5>/… 就是会话目录，md5 是会话 id 的 md5。
+
+    这里只取哈希；具体叫「张三」还是「项目群」由 scanner 用聊天库映射。
+    """
+    lowered = [part.lower() for part in rel_parts]
+    if "attach" not in lowered:
+        return ""
+    index = lowered.index("attach")
+    if index + 1 < len(rel_parts) and _HEX32.match(rel_parts[index + 1]):
+        return rel_parts[index + 1].lower()
+    return ""
+
+
 def _walk_4x(base: Path, root: Path, account: str):
-    msg = base / "msg"
-    if not msg.is_dir():
-        return
-    for dirpath, dirnames, filenames in os.walk(msg):
-        dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS]
-        current = Path(dirpath)
-        rel_parts = current.relative_to(base).parts
-        for filename in filenames:
-            path = current / filename
-            category = classify(path, rel_parts)
-            if not category:
-                continue
-            yield _meta(path, root, account, category, rel_parts)
+    yield from _walk(base, "msg", root, account)
 
 
 def _walk_3x(base: Path, root: Path, account: str):
-    storage = base / "FileStorage"
-    if not storage.is_dir():
+    yield from _walk(base, "FileStorage", root, account)
+
+
+def _walk(base: Path, start: str, root: Path, account: str):
+    """scandir 遍历：Windows 下 DirEntry 自带大小/时间，不用对每个文件再 stat 一次。
+
+    这一层是扫描耗时的大头，10 万文件时能省掉 10 万次系统调用。
+    """
+    top = base / start
+    if not top.is_dir():
         return
-    for dirpath, dirnames, filenames in os.walk(storage):
-        dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS]
-        current = Path(dirpath)
-        rel_parts = current.relative_to(base).parts
-        for filename in filenames:
-            path = current / filename
-            category = classify(path, rel_parts)
-            if not category:
-                continue
-            yield _meta(path, root, account, category, rel_parts)
+    stack: list[tuple[Path, tuple[str, ...]]] = [(top, (start,))]
+    while stack:
+        current, rel_parts = stack.pop()
+        try:
+            iterator = os.scandir(current)
+        except OSError:
+            continue
+        with iterator as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name.lower() not in _SKIP_DIRS:
+                            stack.append((Path(entry.path), rel_parts + (entry.name,)))
+                        continue
+                except OSError:
+                    continue
+                path = Path(entry.path)
+                category = classify(path, rel_parts)
+                if not category:
+                    continue
+                try:
+                    stat = entry.stat()
+                    size, mtime = stat.st_size, stat.st_mtime
+                except OSError:
+                    size, mtime = 0, 0
+                yield _meta_fast(path, root, account, category, rel_parts, size, mtime)
+
+
+def _meta_fast(
+    path: Path, root: Path, account: str, category: str, rel_parts: tuple[str, ...], size: int, mtime: float
+) -> dict:
+    return {
+        "path": str(path),
+        "root": str(root),
+        "account": account,
+        "platform": "wechat",
+        "category": category,
+        "ext": path.suffix.lower().lstrip("."),
+        "name": path.name,
+        "size": size,
+        "mtime": mtime,
+        "ym": _ym_of(rel_parts),
+        "conv": _conv_of(rel_parts),
+        "thumb": "",
+        "cover": "",
+    }
 
 
 def _meta(path: Path, root: Path, account: str, category: str, rel_parts: tuple[str, ...]) -> dict:
@@ -365,6 +414,7 @@ def _meta(path: Path, root: Path, account: str, category: str, rel_parts: tuple[
         "size": size,
         "mtime": mtime,
         "ym": _ym_of(rel_parts),
+        "conv": _conv_of(rel_parts),
         "thumb": "",
         "cover": "",
     }

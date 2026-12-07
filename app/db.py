@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
 import re
 import sqlite3
 import time
@@ -52,7 +54,9 @@ CREATE TABLE IF NOT EXISTS files (
     cover TEXT,
     text_state TEXT NOT NULL DEFAULT 'none',
     text_len INTEGER NOT NULL DEFAULT 0,
-    seen_at REAL NOT NULL DEFAULT 0
+    seen_at REAL NOT NULL DEFAULT 0,
+    conv TEXT,
+    conv_label TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_files_category ON files(category);
@@ -60,6 +64,11 @@ CREATE INDEX IF NOT EXISTS idx_files_mtime ON files(mtime);
 CREATE INDEX IF NOT EXISTS idx_files_size ON files(size);
 CREATE INDEX IF NOT EXISTS idx_files_root ON files(root);
 CREATE INDEX IF NOT EXISTS idx_files_dup ON files(size, hash_head);
+-- 平台维度的复合索引：界面几乎总是「当前平台 + 排序」，单列索引要回表过滤
+CREATE INDEX IF NOT EXISTS idx_files_pf_mtime ON files(platform, mtime DESC);
+CREATE INDEX IF NOT EXISTS idx_files_pf_cat_mtime ON files(platform, category, mtime DESC);
+CREATE INDEX IF NOT EXISTS idx_files_pf_size ON files(platform, size DESC);
+CREATE INDEX IF NOT EXISTS idx_files_conv ON files(platform, conv);
 
 CREATE TABLE IF NOT EXISTS texts (
     file_id INTEGER PRIMARY KEY,
@@ -79,6 +88,55 @@ CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
     name_txt,
     body_txt,
     tokenize='unicode61'
+);
+
+-- 收藏 / 标签 / 备注：只存本机，可整体导出成 JSON 同步到别的设备
+CREATE TABLE IF NOT EXISTS marks (
+    file_id INTEGER PRIMARY KEY,
+    fav INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_marks_fav ON marks(fav);
+
+-- 感知哈希：dHash，用于「肉眼一样但体积不同」的相似图识别
+CREATE TABLE IF NOT EXISTS phash (
+    file_id INTEGER PRIMARY KEY,
+    hash TEXT NOT NULL,
+    computed_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_phash_hash ON phash(hash);
+
+-- 其它设备导出的索引：只读合并，用来跨设备找文件
+CREATE TABLE IF NOT EXISTS remote_files (
+    id INTEGER PRIMARY KEY,
+    device TEXT NOT NULL,
+    path TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'wechat',
+    account TEXT,
+    category TEXT,
+    ext TEXT,
+    name TEXT,
+    size INTEGER NOT NULL DEFAULT 0,
+    mtime REAL NOT NULL DEFAULT 0,
+    ym TEXT,
+    conv TEXT,
+    imported_at REAL NOT NULL DEFAULT 0,
+    UNIQUE(device, path)
+);
+
+-- 清理审计：每次清理一条，可还原
+CREATE TABLE IF NOT EXISTS cleanup_log (
+    run_id TEXT PRIMARY KEY,
+    created REAL NOT NULL,
+    reason TEXT,
+    count INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    items TEXT,
+    dir TEXT,
+    restorable INTEGER NOT NULL DEFAULT 1,
+    restored INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -102,17 +160,23 @@ def init() -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """老版本索引库平滑升级：补平台列、封面列，不改动已有数据。"""
+    """老版本索引库平滑升级：只加列、加索引，不改动已有数据。"""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
     additions = {
         "platform": "TEXT NOT NULL DEFAULT 'wechat'",
         "thumb": "TEXT",
         "cover": "TEXT",
+        "conv": "TEXT",
+        "conv_label": "TEXT",
     }
     for name, ddl in additions.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE files ADD COLUMN {name} {ddl}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_platform ON files(platform)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_pf_mtime ON files(platform, mtime DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_pf_cat_mtime ON files(platform, category, mtime DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_pf_size ON files(platform, size DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_conv ON files(platform, conv)")
 
 
 def get_meta(key: str, default: str = "") -> str:
@@ -144,6 +208,27 @@ def set_media(file_id: int, state: str, ocr_text: str, width: int = 0, height: i
                 "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
                 (file_id, tokens_text(row["name"]), tokens_text(combined[:120000])),
             )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_thumb(file_id: int, thumb: str = "", cover: str = "") -> None:
+    """把预生成的缩略图 / 封面路径写回索引，列表页就不用再猜文件在不在。"""
+    fields = []
+    params: list[Any] = []
+    if thumb:
+        fields.append("thumb=?")
+        params.append(thumb)
+    if cover:
+        fields.append("cover=?")
+        params.append(cover)
+    if not fields:
+        return
+    params.append(file_id)
+    conn = connect()
+    try:
+        conn.execute(f"UPDATE files SET {', '.join(fields)} WHERE id=?", params)
         conn.commit()
     finally:
         conn.close()
@@ -188,10 +273,22 @@ _SORTS = {
     "size_asc": "f.size ASC",
 }
 
+LIKE_SCAN_LIMIT = 20000
 
-def _filters(q: str, category: str, date_from: str, date_to: str, platform: str = "") -> tuple[str, list[Any]]:
+
+def _filters(
+    q: str,
+    category: str,
+    date_from: str,
+    date_to: str,
+    platform: str = "",
+    filters: dict | None = None,
+    conv: str = "",
+    fav_only: bool = False,
+) -> tuple[str, list[Any]]:
     where = []
     params: list[Any] = []
+    filters = filters or {}
     if platform:
         where.append("f.platform = ?")
         params.append(platform)
@@ -202,6 +299,36 @@ def _filters(q: str, category: str, date_from: str, date_to: str, platform: str 
     if rng:
         where.append("f.mtime >= ? AND f.mtime <= ?")
         params.extend(rng)
+    # 高级语法：type: / size: / after: / before: / 会话:
+    exts = filters.get("exts") or []
+    if exts:
+        where.append("f.ext IN (" + ",".join("?" for _ in exts) + ")")
+        params.extend(exts)
+    size_min = filters.get("size_min")
+    if size_min:
+        where.append("f.size >= ?")
+        params.append(int(size_min))
+    size_max = filters.get("size_max")
+    if size_max:
+        where.append("f.size <= ?")
+        params.append(int(size_max))
+    mtime_min = filters.get("mtime_min")
+    if mtime_min:
+        where.append("f.mtime >= ?")
+        params.append(float(mtime_min))
+    mtime_max = filters.get("mtime_max")
+    if mtime_max:
+        where.append("f.mtime <= ?")
+        params.append(float(mtime_max))
+    if conv:
+        where.append("(f.conv = ? OR f.conv_label LIKE ?)")
+        params.extend([conv, f"%{conv}%"])
+    tag = filters.get("tag")
+    if tag:
+        where.append("f.id IN (SELECT file_id FROM marks WHERE tags LIKE ?)")
+        params.append(f"%{tag}%")
+    if fav_only:
+        where.append("f.id IN (SELECT file_id FROM marks WHERE fav = 1)")
     return (" AND ".join(where), params)
 
 
@@ -214,27 +341,33 @@ def search(
     page: int = 1,
     size: int = 30,
     platform: str = "",
+    filters: dict | None = None,
+    conv: str = "",
+    fav_only: bool = False,
+    group_conv: bool = False,
 ) -> dict:
     from .text import loose_expr, query_expr
 
     q = (q or "").strip()
     page = max(1, int(page or 1))
-    size = max(1, min(100, int(size or 30)))
+    size = max(1, min(200, int(size or 30)))
     offset = (page - 1) * size
     order = _SORTS.get(sort, "f.mtime DESC")
-    where, params = _filters(q, category, date_from, date_to, platform)
+    where, params = _filters(q, category, date_from, date_to, platform, filters, conv, fav_only)
 
     conn = connect()
     try:
         rows: list[sqlite3.Row] = []
         total = 0
         used = "like"
+        match_expr = ""
         if q:
             expr = query_expr(q)
             if expr:
                 try:
                     rows, total = _fts_page(conn, expr, where, params, order, sort, size, offset, q)
                     used = "fts"
+                    match_expr = expr
                 except sqlite3.OperationalError:
                     rows, total = [], 0
                 if total == 0:
@@ -242,19 +375,21 @@ def search(
                     try:
                         rows, total = _fts_page(conn, loose, where, params, order, sort, size, offset, q)
                         used = "fts_loose"
+                        match_expr = loose
                     except sqlite3.OperationalError:
                         rows, total = [], 0
                 if total == 0:
                     rows, total = _like_page(conn, q, where, params, order, size, offset)
                     used = "like"
+                    match_expr = ""
         else:
             count_sql = "SELECT COUNT(*) AS c FROM files f" + (" WHERE " + where if where else "")
             total = conn.execute(count_sql, params).fetchone()["c"]
             sql = f"SELECT f.* FROM files f {'WHERE ' + where if where else ''} ORDER BY {order} LIMIT ? OFFSET ?"
             rows = conn.execute(sql, [*params, size, offset]).fetchall()
 
-        items = [_row_to_item(conn, row, q) for row in rows]
-        return {
+        items = _rows_to_items(conn, rows, q)
+        result = {
             "query": q,
             "total": total,
             "page": page,
@@ -263,8 +398,53 @@ def search(
             "engine": used,
             "items": items,
         }
+        if conv:
+            result["conv"] = conv
+        if group_conv:
+            result["facets"] = _conv_facets(conn, used, match_expr, where, params, q, total)
+        return result
     finally:
         conn.close()
+
+
+def _conv_facets(conn, used, match_expr, where, params, q, total) -> list[dict]:
+    """当前结果集里每个会话各命中多少（用于「按会话聚合」视图）。"""
+    if not total:
+        return []
+    try:
+        if used in ("fts", "fts_loose") and match_expr:
+            source = "file_fts JOIN files f ON f.id = file_fts.rowid"
+            cond = "WHERE file_fts MATCH ?" + (" AND " + where if where else "")
+            args: list[Any] = [match_expr, *params]
+        elif used == "like":
+            like = f"%{q}%"
+            body_ids = f"(SELECT file_id FROM texts WHERE body LIKE ? LIMIT {LIKE_SCAN_LIMIT})"
+            source = "files f"
+            cond = "WHERE (f.name LIKE ? OR f.id IN " + body_ids + ")" + (" AND " + where if where else "")
+            args = [like, like, *params]
+        else:
+            source = "files f"
+            cond = "WHERE " + where if where else ""
+            args = list(params)
+        rows = conn.execute(
+            f"""SELECT f.conv AS conv, COALESCE(MAX(f.conv_label), MIN(f.conv_label), '') AS label,
+                       COUNT(*) AS c, COALESCE(SUM(f.size),0) AS s, MAX(f.mtime) AS last
+                FROM {source} {cond}
+                GROUP BY f.conv HAVING f.conv <> '' ORDER BY c DESC LIMIT 40""",
+            args,
+        ).fetchall()
+        return [
+            {
+                "conv": row["conv"],
+                "label": row["label"] or f"会话 {str(row['conv'])[:8]}",
+                "count": row["c"],
+                "size": row["s"],
+                "last": row["last"],
+            }
+            for row in rows
+        ]
+    except sqlite3.OperationalError:
+        return []
 
 
 def _fts_page(conn, expr, where, params, order, sort, size, offset, raw_q):
@@ -292,14 +472,15 @@ def _fts_page(conn, expr, where, params, order, sort, size, offset, raw_q):
 
 
 def _like_page(conn, q, where, params, order, size, offset):
+    """FTS 完全没命中时的兜底：正文子查询限次，避免整表 %q% 把界面拖死。"""
     like = f"%{q}%"
-    where_full = ("WHERE (f.name LIKE ? OR t.body LIKE ?)" + (" AND " + where if where else ""))
+    body_ids = f"(SELECT file_id FROM texts WHERE body LIKE ? LIMIT {LIKE_SCAN_LIMIT})"
+    cond = f"(f.name LIKE ? OR f.id IN {body_ids})"
+    where_full = "WHERE " + cond + (" AND " + where if where else "")
     args = [like, like, *params]
-    total = conn.execute(
-        f"SELECT COUNT(*) AS c FROM files f LEFT JOIN texts t ON t.file_id=f.id {where_full}", args
-    ).fetchone()["c"]
+    total = conn.execute(f"SELECT COUNT(*) AS c FROM files f {where_full}", args).fetchone()["c"]
     sql = (
-        f"SELECT f.* FROM files f LEFT JOIN texts t ON t.file_id=f.id {where_full} "
+        f"SELECT f.* FROM files f {where_full} "
         f"ORDER BY CASE WHEN f.name LIKE ? THEN 0 ELSE 1 END, {order} LIMIT ? OFFSET ?"
     )
     rows = conn.execute(sql, [*args, like, size, offset]).fetchall()
@@ -329,55 +510,123 @@ def _snippet(body: str, q: str, width: int = 60) -> str:
     return f"{prefix}{text}{suffix}"
 
 
-def _row_to_item(conn, row, q: str = "") -> dict:
-    body = ""
+def _chunks(values: list, size: int = 400):
+    for index in range(0, len(values), size):
+        yield values[index : index + size]
+
+
+def _thumb_names() -> set[str]:
+    """一次 scandir 拿到缩略图目录里的文件名，避免每条记录都 stat 一次磁盘。"""
     try:
-        found = conn.execute("SELECT body FROM texts WHERE file_id=?", (row["id"],)).fetchone()
-        body = found["body"] if found else ""
+        with os.scandir(home_dir() / "media" / "thumb") as entries:
+            return {entry.name.lower() for entry in entries if entry.is_file()}
     except Exception:
-        body = ""
-    path = Path(row["path"])
-    cover = str(row["cover"] or "") if "cover" in row.keys() else ""
-    if cover and not Path(cover).exists():
-        cover = ""
-    if not cover and row["category"] == "视频":
-        cached = home_dir() / "media" / "thumb" / f"v{row['id']}.jpg"
-        if cached.exists():
-            cover = str(cached)
-        else:
-            for suffix in (".jpg", "_thumb.jpg", ".png"):
-                candidate = path.with_suffix(suffix) if suffix.startswith(".") else path.with_name(path.stem + suffix)
-                if candidate.exists():
-                    cover = str(candidate)
-                    break
-    thumb = str(row["thumb"] or "") if "thumb" in row.keys() else ""
-    if thumb and not Path(thumb).exists():
-        thumb = ""
-    if not thumb and row["category"] == "图片":
-        cached = home_dir() / "media" / "thumb" / f"{row['id']}.jpg"
-        if cached.exists():
-            thumb = str(cached)
-    return {
-        "id": row["id"],
-        "name": row["name"],
-        "display_name": _display_name(row["name"], row["category"], row["mtime"]),
-        "path": row["path"],
-        "dir": str(path.parent),
-        "ext": row["ext"],
-        "category": row["category"],
-        "platform": row["platform"] if "platform" in row.keys() else "wechat",
-        "size": row["size"],
-        "mtime": row["mtime"],
-        "mtime_text": dt.datetime.fromtimestamp(row["mtime"]).strftime("%Y-%m-%d %H:%M") if row["mtime"] else "",
-        "account": row["account"],
-        "root": row["root"],
-        "ym": row["ym"],
-        "has_text": bool(row["text_len"]),
-        "text_state": row["text_state"],
-        "snippet": _snippet(body, q),
-        "cover": cover,
-        "thumb": thumb,
-    }
+        return set()
+
+
+def _rows_to_items(conn, rows, q: str = "") -> list[dict]:
+    """批量组装结果：正文一次查完、缩略图一次列目录，避免每行 2~3 次磁盘调用。"""
+    if not rows:
+        return []
+    ids = [int(row["id"]) for row in rows]
+    bodies: dict[int, str] = {}
+    favs: dict[int, dict] = {}
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        try:
+            for found in conn.execute(f"SELECT file_id, body FROM texts WHERE file_id IN ({marks})", chunk):
+                bodies[int(found["file_id"])] = found["body"]
+        except sqlite3.OperationalError:
+            pass
+        try:
+            for found in conn.execute(
+                f"SELECT file_id, fav, tags, note FROM marks WHERE file_id IN ({marks})", chunk
+            ):
+                favs[int(found["file_id"])] = {
+                    "fav": bool(found["fav"]),
+                    "tags": found["tags"] or "",
+                    "note": found["note"] or "",
+                }
+        except sqlite3.OperationalError:
+            pass
+
+    thumbs = _thumb_names()
+    exists_cache: dict[str, bool] = {}
+
+    def exists(path: str) -> bool:
+        if path not in exists_cache:
+            exists_cache[path] = Path(path).exists()
+        return exists_cache[path]
+
+    items = []
+    for row in rows:
+        keys = row.keys()
+        file_id = int(row["id"])
+        body = bodies.get(file_id, "")
+        path = Path(row["path"])
+        category = row["category"]
+
+        cover = str(row["cover"] or "") if "cover" in keys else ""
+        if cover and not exists(cover):
+            cover = ""
+        if not cover and category == "视频":
+            name = f"v{file_id}.jpg"
+            if name in thumbs:
+                cover = str(home_dir() / "media" / "thumb" / name)
+            else:
+                for suffix in (".jpg", "_thumb.jpg", ".png"):
+                    candidate = path.with_suffix(suffix) if suffix.startswith(".") else path.with_name(path.stem + suffix)
+                    if exists(str(candidate)):
+                        cover = str(candidate)
+                        break
+
+        thumb = str(row["thumb"] or "") if "thumb" in keys else ""
+        if thumb and not exists(thumb):
+            thumb = ""
+        if not thumb and category == "图片":
+            name = f"{file_id}.jpg"
+            if name in thumbs:
+                thumb = str(home_dir() / "media" / "thumb" / name)
+
+        mark = favs.get(file_id) or {}
+        conv = str(row["conv"] or "") if "conv" in keys else ""
+        conv_label = str(row["conv_label"] or "") if "conv_label" in keys else ""
+        items.append(
+            {
+                "id": file_id,
+                "name": row["name"],
+                "display_name": _display_name(row["name"], category, row["mtime"]),
+                "path": row["path"],
+                "dir": str(path.parent),
+                "ext": row["ext"],
+                "category": category,
+                "platform": row["platform"] if "platform" in keys else "wechat",
+                "size": row["size"],
+                "mtime": row["mtime"],
+                "mtime_text": dt.datetime.fromtimestamp(row["mtime"]).strftime("%Y-%m-%d %H:%M")
+                if row["mtime"]
+                else "",
+                "account": row["account"],
+                "root": row["root"],
+                "ym": row["ym"],
+                "conv": conv,
+                "conv_label": conv_label,
+                "has_text": bool(row["text_len"]),
+                "text_state": row["text_state"],
+                "snippet": _snippet(body, q),
+                "cover": cover,
+                "thumb": thumb,
+                "fav": bool(mark.get("fav")),
+                "tags": mark.get("tags") or "",
+                "note": mark.get("note") or "",
+            }
+        )
+    return items
+
+
+def _row_to_item(conn, row, q: str = "") -> dict:
+    items = _rows_to_items(conn, [row], q)
+    return items[0] if items else {}
 
 
 def get_file(file_id: int) -> dict | None:
@@ -499,6 +748,68 @@ def remove_files(ids: list[int]) -> None:
         conn.close()
 
 
+def detach_files(ids: list[int]) -> None:
+    """文件移入隔离区时只从索引里摘掉，正文 / 缩略图 / 收藏留着，方便还原。"""
+    if not ids:
+        return
+    conn = connect()
+    try:
+        marks = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+FILE_SNAPSHOT_COLUMNS = (
+    "root", "account", "platform", "category", "ext", "name", "size", "mtime",
+    "ym", "hash_head", "thumb", "cover", "text_state", "text_len", "seen_at",
+    "conv", "conv_label",
+)
+
+
+def insert_file_snapshot(snapshot: dict, path: str) -> int | None:
+    """还原时把之前记下的元数据写回索引（路径以实际还原位置为准）。"""
+    if not isinstance(snapshot, dict) or not path:
+        return None
+    conn = connect()
+    try:
+        existing = conn.execute("SELECT id FROM files WHERE path=?", (path,)).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE files SET size=?, mtime=?, seen_at=? WHERE id=?",
+                (int(snapshot.get("size") or 0), float(snapshot.get("mtime") or 0), time.time(), int(existing["id"])),
+            )
+            conn.commit()
+            return int(existing["id"])
+        columns = [name for name in FILE_SNAPSHOT_COLUMNS if snapshot.get(name) is not None]
+        values = [snapshot.get(name) for name in columns]
+        marks = ",".join("?" for _ in columns)
+        cursor = conn.execute(
+            f"INSERT INTO files(path{',' + ','.join(columns) if columns else ''}) VALUES(?{',' + marks if columns else ''})",
+            [path, *values],
+        )
+        new_id = int(cursor.lastrowid)
+        old_id = int(snapshot.get("id") or 0)
+        if old_id and old_id != new_id:
+            for table in ("texts", "media", "marks", "phash"):
+                try:
+                    conn.execute(f"UPDATE {table} SET file_id=? WHERE file_id=?", (new_id, old_id))
+                except Exception:
+                    continue
+        body_row = conn.execute("SELECT body FROM texts WHERE file_id=?", (new_id,)).fetchone()
+        body = str(body_row["body"]) if body_row else ""
+        conn.execute(
+            "INSERT OR REPLACE INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
+            (new_id, str(snapshot.get("name") or ""), body),
+        )
+        conn.commit()
+        return new_id
+    finally:
+        conn.close()
+
+
 def files_where(where: str, limit: int = 200, platform: str = "") -> list[dict]:
     conn = connect()
     try:
@@ -507,7 +818,7 @@ def files_where(where: str, limit: int = 200, platform: str = "") -> list[dict]:
         rows = conn.execute(
             f"SELECT * FROM files WHERE {clause} ORDER BY size DESC LIMIT ?", [*params, limit]
         ).fetchall()
-        return [_row_to_item(conn, r) for r in rows]
+        return _rows_to_items(conn, rows)
     finally:
         conn.close()
 
@@ -586,5 +897,396 @@ def all_files() -> Iterable[sqlite3.Row]:
     conn = connect()
     try:
         yield from conn.execute("SELECT id, path, size, mtime FROM files").fetchall()
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 清理审计
+
+
+def cleanup_log_add(run_id: str, reason: str, count: int, size: int, items: list[dict], directory: str, restorable: bool) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            """INSERT OR REPLACE INTO cleanup_log(run_id, created, reason, count, size, items, dir, restorable, restored)
+               VALUES(?,?,?,?,?,?,?,?,0)""",
+            (run_id, time.time(), reason, count, size, json.dumps(items, ensure_ascii=False), directory, 1 if restorable else 0),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def cleanup_log_get(run_id: str) -> dict | None:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM cleanup_log WHERE run_id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def cleanup_log_list(limit: int = 20) -> list[dict]:
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT run_id, created, reason, count, size, dir, restorable, restored FROM cleanup_log ORDER BY created DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def cleanup_log_save_items(run_id: str, items: list[dict], restored: int) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE cleanup_log SET items=?, restored=? WHERE run_id=?",
+            (json.dumps(items, ensure_ascii=False), restored, run_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def cleanup_log_delete(run_id: str) -> None:
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM cleanup_log WHERE run_id=?", (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 收藏 / 标签
+
+
+def set_mark(file_id: int, fav: bool | None = None, tags: str | None = None, note: str | None = None) -> dict:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM marks WHERE file_id=?", (file_id,)).fetchone()
+        current = {"fav": 0, "tags": "", "note": ""}
+        if row:
+            current = {"fav": row["fav"], "tags": row["tags"], "note": row["note"]}
+        if fav is not None:
+            current["fav"] = 1 if fav else 0
+        if tags is not None:
+            current["tags"] = str(tags)[:200]
+        if note is not None:
+            current["note"] = str(note)[:1000]
+        if not (current["fav"] or current["tags"] or current["note"]):
+            conn.execute("DELETE FROM marks WHERE file_id=?", (file_id,))
+            conn.commit()
+            return {"ok": True, "fav": False, "tags": "", "note": ""}
+        conn.execute(
+            """INSERT INTO marks(file_id, fav, tags, note, updated_at) VALUES(?,?,?,?,?)
+               ON CONFLICT(file_id) DO UPDATE SET fav=excluded.fav, tags=excluded.tags, note=excluded.note, updated_at=excluded.updated_at""",
+            (file_id, current["fav"], current["tags"], current["note"], time.time()),
+        )
+        conn.commit()
+        return {"ok": True, "fav": bool(current["fav"]), "tags": current["tags"], "note": current["note"]}
+    finally:
+        conn.close()
+
+
+def all_marks() -> list[dict]:
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT m.file_id, m.fav, m.tags, m.note, m.updated_at, f.name, f.path FROM marks m LEFT JOIN files f ON f.id=m.file_id"
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def marks_export() -> list[dict]:
+    """跨设备同步用：键是「文件名 + 大小 + 修改时间」，换机器路径不同也能对上。"""
+    result = []
+    conn = connect()
+    try:
+        rows = conn.execute(
+            """SELECT m.file_id, m.fav, m.tags, m.note, m.updated_at, f.name, f.size, f.mtime, f.platform
+               FROM marks m JOIN files f ON f.id=m.file_id"""
+        ).fetchall()
+        for row in rows:
+            result.append(
+                {
+                    "name": row["name"],
+                    "size": row["size"],
+                    "mtime": round(float(row["mtime"] or 0), 0),
+                    "platform": row["platform"],
+                    "fav": bool(row["fav"]),
+                    "tags": row["tags"],
+                    "note": row["note"],
+                }
+            )
+        return result
+    finally:
+        conn.close()
+
+
+def marks_import(entries: list[dict]) -> dict:
+    conn = connect()
+    try:
+        applied = 0
+        missing = 0
+        for item in entries or []:
+            name = str(item.get("name") or "")
+            size = int(item.get("size") or 0)
+            mtime = float(item.get("mtime") or 0)
+            if not name:
+                continue
+            row = conn.execute(
+                "SELECT id FROM files WHERE name=? AND size=? AND abs(mtime-?) < 2 LIMIT 1",
+                (name, size, mtime),
+            ).fetchone()
+            if not row:
+                missing += 1
+                continue
+            file_id = int(row["id"])
+            conn.execute(
+                """INSERT INTO marks(file_id, fav, tags, note, updated_at) VALUES(?,?,?,?,?)
+                   ON CONFLICT(file_id) DO UPDATE SET fav=excluded.fav, tags=excluded.tags, note=excluded.note, updated_at=excluded.updated_at""",
+                (file_id, 1 if item.get("fav") else 0, str(item.get("tags") or "")[:200], str(item.get("note") or "")[:1000], time.time()),
+            )
+            applied += 1
+        conn.commit()
+        return {"ok": True, "applied": applied, "missing": missing}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 感知哈希
+
+
+def set_phash(file_id: int, value: str) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO phash(file_id, hash, computed_at) VALUES(?,?,?) ON CONFLICT(file_id) DO UPDATE SET hash=excluded.hash, computed_at=excluded.computed_at",
+            (file_id, value, time.time()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def phash_missing(platform: str = "", limit: int = 500) -> list[dict]:
+    conn = connect()
+    try:
+        sql = (
+            "SELECT f.id, f.path, f.category FROM files f LEFT JOIN phash p ON p.file_id=f.id "
+            "WHERE p.hash IS NULL AND f.size > 0"
+        )
+        params: list[Any] = []
+        if platform:
+            sql += " AND f.platform = ?"
+            params.append(platform)
+        sql += " ORDER BY f.mtime DESC LIMIT ?"
+        params.append(limit)
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def phash_all(platform: str = "") -> list[dict]:
+    conn = connect()
+    try:
+        sql = (
+            "SELECT p.file_id AS id, p.hash, f.name, f.path, f.size, f.mtime, f.category "
+            "FROM phash p JOIN files f ON f.id=p.file_id WHERE p.hash <> ''"
+        )
+        params: list[Any] = []
+        if platform:
+            sql += " AND f.platform = ?"
+            params.append(platform)
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def phash_one(file_id: int) -> str:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT hash FROM phash WHERE file_id=?", (file_id,)).fetchone()
+        return str(row["hash"]) if row else ""
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 跨设备索引
+
+
+def remote_replace(device: str, rows: list[dict]) -> int:
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM remote_files WHERE device=?", (device,))
+        now = time.time()
+        conn.executemany(
+            """INSERT OR REPLACE INTO remote_files(device, path, platform, account, category, ext, name, size, mtime, ym, conv, imported_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [
+                (
+                    device,
+                    row.get("path") or "",
+                    row.get("platform") or "wechat",
+                    row.get("account") or "",
+                    row.get("category") or "",
+                    row.get("ext") or "",
+                    row.get("name") or "",
+                    int(row.get("size") or 0),
+                    float(row.get("mtime") or 0),
+                    row.get("ym") or "",
+                    row.get("conv") or "",
+                    now,
+                )
+                for row in rows
+            ],
+        )
+        conn.commit()
+        return len(rows)
+    finally:
+        conn.close()
+
+
+def remote_search(q: str, limit: int = 20) -> list[dict]:
+    conn = connect()
+    try:
+        like = f"%{q}%"
+        rows = conn.execute(
+            "SELECT * FROM remote_files WHERE name LIKE ? OR conv LIKE ? ORDER BY mtime DESC LIMIT ?",
+            (like, like, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def remote_devices() -> list[dict]:
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT device, COUNT(*) AS count, MAX(imported_at) AS imported_at FROM remote_files GROUP BY device"
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 空间与统计
+
+
+def space(platform: str = "") -> dict:
+    conn = connect()
+    try:
+        where = " WHERE platform = ?" if platform else ""
+        params: list[Any] = [platform] if platform else []
+        largest_rows = conn.execute(
+            "SELECT * FROM files" + where + " ORDER BY size DESC LIMIT 50", params
+        ).fetchall()
+        stale_rows = conn.execute(
+            "SELECT * FROM files"
+            + (where + " AND" if where else " WHERE")
+            + " mtime > 0 AND mtime < ? ORDER BY size DESC LIMIT 30",
+            [*params, time.time() - 180 * 86400],
+        ).fetchall()
+        total = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files" + where, params
+        ).fetchone()
+        by_ext = [
+            {"ext": r["ext"] or "无扩展名", "count": r["c"], "size": r["s"]}
+            for r in conn.execute(
+                "SELECT ext, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY ext ORDER BY s DESC LIMIT 12",
+                params,
+            )
+        ]
+        by_cat = [
+            {"category": r["category"], "count": r["c"], "size": r["s"]}
+            for r in conn.execute(
+                "SELECT category, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY category ORDER BY s DESC",
+                params,
+            )
+        ]
+        return {
+            "ok": True,
+            "total": total["c"],
+            "total_size": total["s"],
+            "largest": _rows_to_items(conn, largest_rows),
+            "stale": _rows_to_items(conn, stale_rows),
+            "by_ext": by_ext,
+            "by_category": by_cat,
+        }
+    finally:
+        conn.close()
+
+
+def summary(platform: str = "", days: int = 7) -> dict:
+    """一段时间内收到什么：数量、体积、分类、会话 Top。"""
+    since = time.time() - max(1, days) * 86400
+    conn = connect()
+    try:
+        where = " WHERE mtime >= ?" + (" AND platform = ?" if platform else "")
+        params: list[Any] = [since, *([platform] if platform else [])]
+        total = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files" + where, params
+        ).fetchone()
+        by_cat = [
+            {"category": r["category"], "count": r["c"], "size": r["s"]}
+            for r in conn.execute(
+                "SELECT category, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY category ORDER BY c DESC",
+                params,
+            )
+        ]
+        by_conv = [
+            {"conv": r["conv"], "label": r["label"], "count": r["c"], "size": r["s"]}
+            for r in conn.execute(
+                "SELECT conv, COALESCE(MAX(conv_label), conv) AS label, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " AND conv <> '' GROUP BY conv ORDER BY c DESC LIMIT 10",
+                params,
+            )
+        ]
+        by_day = [
+            {"day": r["day"], "count": r["c"], "size": r["s"]}
+            for r in conn.execute(
+                "SELECT date(mtime,'unixepoch','localtime') AS day, COUNT(*) AS c, COALESCE(SUM(size),0) AS s FROM files"
+                + where
+                + " GROUP BY day ORDER BY day",
+                params,
+            )
+        ]
+        return {
+            "ok": True,
+            "days": days,
+            "since": since,
+            "total": total["c"],
+            "total_size": total["s"],
+            "by_category": by_cat,
+            "by_conv": by_conv,
+            "by_day": by_day,
+        }
+    finally:
+        conn.close()
+
+
+def conv_groups(platform: str = "", limit: int = 30) -> list[dict]:
+    conn = connect()
+    try:
+        where = " WHERE conv <> ''" + (" AND platform = ?" if platform else "")
+        params: list[Any] = [platform] if platform else []
+        rows = conn.execute(
+            "SELECT conv, COALESCE(MAX(conv_label), conv) AS label, COUNT(*) AS c, COALESCE(SUM(size),0) AS s, MAX(mtime) AS last "
+            "FROM files" + where + " GROUP BY conv ORDER BY last DESC LIMIT ?",
+            [*params, limit],
+        ).fetchall()
+        return [dict(row) for row in rows]
     finally:
         conn.close()

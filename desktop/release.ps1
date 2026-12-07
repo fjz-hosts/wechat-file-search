@@ -124,6 +124,22 @@ $setup = "release/ChatSeek-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "找不到安装包 $setup" }
 Write-Host ("安装包：{0}  {1} MB" -f $setup, [math]::Round((Get-Item $setup).Length / 1MB, 1))
 
+# ---- 3.5 给 latest.yml 签名（客户端只认签名清单）----
+$pubKey = "desktop/electron/src/update-pubkey.json"
+$signKey = Join-Path $root "desktop/.signing/ed25519-private.pem"
+if (Test-Path $pubKey) {
+    if (-not (Test-Path $signKey) -and -not $env:CHATSEEK_SIGN_KEY) {
+        throw "缺少更新签名私钥：$signKey`n客户端会拒绝未签名的更新。请从备份恢复，或（仅限首次）运行 node desktop\tools\make-signing-key.mjs"
+    }
+    & node "desktop\tools\sign-release.mjs" "release"
+    if ($LASTEXITCODE -ne 0) { throw "更新清单签名失败，未发布。" }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash
+    Write-Host "SHA256：$hash"
+    Add-Content -Path "release/SHA256SUMS.txt" -Value "$hash  ChatSeek-Setup-$version.exe" -Encoding ASCII
+} else {
+    Write-Warning "没有内置公钥：本次发布的更新不会被客户端验签。建议运行 node desktop\tools\make-signing-key.mjs 后重新打包。"
+}
+
 # ---- 4. 发布 ----
 if (-not $SkipPublish) {
     & $shell -NoProfile -ExecutionPolicy Bypass -File "desktop\publish.ps1" -Repo $Repo
