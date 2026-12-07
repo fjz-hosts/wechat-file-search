@@ -60,7 +60,6 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <a class="nav-item" data-view="chat" href="#/chat"><svg><use href="#i-search"/></svg>聊天记录</a>
       <a class="nav-item" data-view="assistant" href="#/assistant"><svg><use href="#i-spark"/></svg>AI 助手</a>
       <a class="nav-item" data-view="dupes" href="#/dupes"><svg><use href="#i-layer"/></svg>重复文件<span class="nav-badge" id="dupeBadge" hidden>0</span></a>
-      <a class="nav-item" data-view="space" href="#/space"><svg><use href="#i-files"/></svg>空间与周期</a>
       <a class="nav-item" data-view="settings" href="#/settings"><svg><use href="#i-settings"/></svg>设置</a>
     </nav>
 
@@ -255,44 +254,6 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <span class="muted">删除先进隔离区，可逐条还原</span>
         </div>
         <div id="cleanupLog" class="mini-list"></div>
-      </div>
-    </section>
-
-    <!-- 空间与周期 -->
-    <section class="view" id="view-space">
-      <div class="view-head">
-        <div>
-          <h1>空间与周期</h1>
-          <p class="sub">哪些文件最占空间、哪些很久没打开、这段时间又收到了什么</p>
-        </div>
-        <div class="seg" id="summaryPeriod">
-          <button class="seg-btn" data-period="day">今天</button>
-          <button class="seg-btn active" data-period="week">本周</button>
-          <button class="seg-btn" data-period="month">本月</button>
-          <button class="seg-btn" data-period="year">今年</button>
-        </div>
-      </div>
-
-      <div class="stat-grid" id="spaceStats"></div>
-
-      <div class="panel">
-        <div class="panel-head"><h2>磁盘占用</h2></div>
-        <div id="spaceDisks" class="mini-list"></div>
-      </div>
-
-      <div class="panel" style="margin-top:16px">
-        <div class="panel-head"><h2 id="summaryTitle">本周收到什么</h2></div>
-        <div id="summaryBox"></div>
-      </div>
-
-      <div class="panel" style="margin-top:16px">
-        <div class="panel-head"><h2>最占空间的文件</h2><span class="muted">前 50 个</span></div>
-        <div id="spaceLargest" class="mini-list"></div>
-      </div>
-
-      <div class="panel" style="margin-top:16px">
-        <div class="panel-head"><h2>半年没动过的文件</h2><span class="muted">按体积排序，可批量清理</span></div>
-        <div id="spaceStale" class="mini-list"></div>
       </div>
     </section>
 

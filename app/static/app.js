@@ -612,7 +612,6 @@ function setView(view, push = true) {
     loadSimilarGroups()
     loadCleanupLog()
   }
-  if (view === 'space') loadSpace()
   if (view === 'chat' && !state.chatLoaded) loadChat()
   if (view === 'assistant') initAssistant()
   if (view === 'settings') loadCleanup()
@@ -1472,91 +1471,6 @@ async function loadCleanupLog() {
       loadCleanupLog()
     }),
   )
-}
-
-/* ---------------------------------------------------------------- 空间与周期 */
-async function loadSpace() {
-  const data = await api('/api/space')
-  if (!data || data.ok === false) return
-  state.space = data
-  const catCount = (name) => {
-    const row = (data.by_category || []).find((item) => item.category === name)
-    return row ? row.count : 0
-  }
-  $('#spaceStats').innerHTML = `
-    <div><b>${fmtNum(data.total)}</b><span>个文件已索引</span></div>
-    <div><b>${fmtSize(data.total_size)}</b><span>占用空间</span></div>
-    <div><b>${fmtNum(catCount('图片'))}</b><span>图片</span></div>
-    <div><b>${fmtNum(catCount('视频'))}</b><span>视频</span></div>
-    <div><b>${fmtNum(catCount('文档'))}</b><span>文档</span></div>`
-  const disks = data.disks || []
-  $('#spaceDisks').innerHTML = disks.length
-    ? disks
-        .map(
-          (disk) => `<div class="disk-row"><span>${esc(disk.name)}</span><div class="disk-bar"><i style="width:${Math.min(100, disk.percent)}%"></i></div><span>${fmtSize(disk.free)} 可用 / ${fmtSize(disk.total)}</span></div>`,
-        )
-        .join('')
-    : `<p class="muted">读不到磁盘信息</p>`
-  const largest = data.largest || []
-  $('#spaceLargest').innerHTML = largest.length
-    ? largest
-        .map(
-          (item) => `<div class="mini-row"><span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>
-            <div class="mini-main"><strong title="${esc(item.path)}">${esc(item.display_name || item.name)}</strong><span>${fmtSize(item.size)} · ${esc(item.mtime_text || '')}</span></div>
-            <button class="icon-btn" data-space-open="${item.id}" title="打开">${icon('i-open')}</button></div>`,
-        )
-        .join('')
-    : `<p class="muted">暂无数据</p>`
-  const stale = data.stale || []
-  $('#spaceStale').innerHTML = stale.length
-    ? stale
-        .map(
-          (item) => `<div class="mini-row"><span class="type-icon ${esc(item.category)}">${icon(ICONS[item.category] || 'i-files')}</span>
-            <div class="mini-main"><strong title="${esc(item.path)}">${esc(item.display_name || item.name)}</strong><span>${esc(item.mtime_text || '')} 之后再没动过</span></div>
-            <button class="icon-btn" data-space-reveal="${item.id}" title="定位">${icon('i-folder')}</button></div>`,
-        )
-        .join('')
-    : `<p class="muted">没有超过一年的老文件</p>`
-  $$('[data-space-open]').forEach((btn) => btn.addEventListener('click', () => openFile(Number(btn.dataset.spaceOpen))))
-  $$('[data-space-reveal]').forEach((btn) => btn.addEventListener('click', () => revealFile(Number(btn.dataset.spaceReveal))))
-  loadSummary(state.period || 'week')
-}
-
-async function loadSummary(period) {
-  state.period = period || state.period || 'week'
-  $$('#summaryPeriod .seg-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.period === state.period))
-  const box = $('#summaryBox')
-  if (!box) return
-  box.innerHTML = `<p class="muted">统计中…</p>`
-  const data = await api(`/api/summary?period=${encodeURIComponent(state.period)}`)
-  if (!data || data.ok === false) {
-    box.innerHTML = `<p class="muted">统计失败</p>`
-    return
-  }
-  const byCat = data.by_category || []
-  const byConv = data.by_conv || []
-  const max = byCat.reduce((m, row) => Math.max(m, row.count), 1)
-  box.innerHTML = `
-    <div class="summary-head"><strong>${esc(data.period_label || '')}</strong><span>新增 ${fmtNum(data.total)} 个文件，共 ${fmtSize(data.total_size)}</span></div>
-    <div class="summary-bars">
-      ${
-        byCat.length
-          ? byCat
-              .map(
-                (row) => `<div class="bar-row"><span>${esc(row.category || row.label)}</span><div class="bar"><i style="width:${Math.round((row.count / max) * 100)}%"></i></div><b>${fmtNum(row.count)}</b></div>`,
-              )
-              .join('')
-          : `<p class="muted">这个时间段没有新文件</p>`
-      }
-    </div>
-    ${
-      byConv.length
-        ? `<div class="summary-convs">${byConv
-            .slice(0, 8)
-            .map((row) => `<span class="chip static">${esc(row.label)}<b>${fmtNum(row.count)}</b></span>`)
-            .join('')}</div>`
-        : ''
-    }`
 }
 
 /* ------------------------------------------------------------------ 设置 */
@@ -3022,9 +2936,6 @@ function bindEvents() {
   if (closeSimilar) closeSimilar.addEventListener('click', closeSimilarPanel)
   const overlay = $('#overlay')
   if (overlay) overlay.addEventListener('click', () => { if (!$('#similarPanel').hidden) closeSimilarPanel() })
-  $$('#summaryPeriod .seg-btn').forEach((btn) => {
-    btn.addEventListener('click', () => loadSummary(btn.dataset.period))
-  })
   const autoIndex = $('#autoIndex')
   if (autoIndex) {
     autoIndex.addEventListener('change', async () => {
@@ -3282,7 +3193,7 @@ async function boot() {
     $('#clearSearch').hidden = false
   }
   const hash = (location.hash || '').replace('#/', '')
-  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'space', 'settings'].includes(hash) ? hash : 'overview'
+  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'settings'].includes(hash) ? hash : 'overview'
   setView(initialView, false)
   const initialId = Number(params.get('id') || 0)
   if (initialId) await openDetail(initialId)
