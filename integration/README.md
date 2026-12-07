@@ -22,7 +22,8 @@ chatseek_mcp.py  ── 只连 127.0.0.1 ──▶  ChatSeek 后端 (app/server.
 
 ChatSeek 2.1.0 左侧新增 **「AI 助手」**：内置 Agent，复用同一套 20 个工具，不需要安装 MCP、不需要改 `mcp.json` / `cordis.patch.yml`。
 
-- 只需要在「模型设置」里填 Base URL、模型名、API Key；支持 DeepSeek、硅基流动、OpenAI、本机 Ollama。
+- 只需要在「模型设置」里填 Base URL、模型名；远程服务填 API Key，本机 Ollama / LM Studio 可留空。
+- 模型名可点「获取」自动读取，下拉选择；也支持 DeepSeek、硅基流动、OpenAI、本机 Ollama。
 - 内置助手会把同一份 `SKILL.md` 并进系统提示，行为和 Trae / DSH 里配置好 MCP + Skills 基本一致；工具仍是那 20 个。
 - 要原文件时，助手会直接生成文件卡片，可打开或定位；和 `chatseek_send_file` 的能力一致。
 - 配置只存本机，页面只显示掩码；不想用可以直接忽略，原有检索与外部 MCP 接入都不受影响。

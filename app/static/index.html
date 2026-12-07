@@ -271,8 +271,15 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         </div>
         <div class="assistant-form">
           <label>Base URL<input id="assistantBaseUrl" spellcheck="false" placeholder="https://api.deepseek.com" /></label>
-          <label>模型<input id="assistantModel" spellcheck="false" placeholder="deepseek-chat" /></label>
-          <label>API Key<input id="assistantApiKey" type="password" spellcheck="false" placeholder="sk-…（留空表示不修改）" /></label>
+          <label>模型
+            <div class="assistant-model-row">
+              <input id="assistantModel" spellcheck="false" list="assistantModelOptions" autocomplete="off" placeholder="deepseek-chat" />
+              <button type="button" class="btn ghost sm" id="assistantFetchModels">获取</button>
+            </div>
+            <datalist id="assistantModelOptions"></datalist>
+            <select id="assistantModelSelect" class="assistant-model-select" hidden></select>
+          </label>
+          <label>API Key <span class="assistant-optional" id="assistantKeyOptional">本机模型可留空</span><input id="assistantApiKey" type="password" spellcheck="false" placeholder="远程服务填 sk-…；本机模型留空" /></label>
         </div>
         <div class="assistant-config-actions">
           <span class="muted" id="assistantKeyHint">—</span>

@@ -95,11 +95,12 @@ ChatSeek · 使用说明
 
 十、内置 AI 助手（可选）
   左侧「AI 助手」是软件自带的智能体，不需要安装或配置 MCP。
-  · 第一次进入时填写 Base URL、模型名和 API Key：
+  · 第一次进入时填写 Base URL 和模型名；远程服务需要 API Key，本机模型可留空：
       DeepSeek   https://api.deepseek.com        deepseek-chat
       硅基流动   https://api.siliconflow.cn/v1   deepseek-ai/DeepSeek-V3
       OpenAI     https://api.openai.com/v1       gpt-4o-mini
-      本机 Ollama http://127.0.0.1:11434/v1     qwen2.5:7b（Key 随便填）
+      本机 Ollama http://127.0.0.1:11434/v1     qwen2.5:7b（Key 留空）
+  · 模型名可以点「获取」自动读取，再从下拉框里选；也可以手动填写。
   · 保存后直接提问，例如「把上周那张座位表的原文件发我」。
   · 它能搜附件、读正文与 OCR、看聊天记录、查重复文件、导出与清理；
     要原文件时会直接在对话里生成文件卡片，可打开或定位。

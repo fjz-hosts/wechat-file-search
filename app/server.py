@@ -548,6 +548,11 @@ class Api:
                 f'& "{python or "python.exe"}" "{mcp_path}" --cli send_file --args "{{\\"ids\\":[1,2]}}"',
             ]
         )
+        outbox = paths.home_dir() / "outbox"
+        try:
+            outbox.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         return {
             "ok": True,
             "app_version": __version__,
@@ -560,7 +565,7 @@ class Api:
                 "sync": sync,
             },
             "project_root": project,
-            "outbox": str(paths.home_dir() / "outbox"),
+            "outbox": str(outbox),
             "skills": skills,
             "clients": clients,
             "tools": tools,
@@ -614,6 +619,14 @@ class Api:
     def agent_test(self, body: dict) -> dict:
         try:
             return agent.test_connection(body)
+        except agent.AgentError as exc:
+            return {"ok": False, "message": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+
+    def agent_models(self, body: dict | None = None) -> dict:
+        try:
+            return agent.list_models(body or {})
         except agent.AgentError as exc:
             return {"ok": False, "message": str(exc)}
         except Exception as exc:
@@ -949,6 +962,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.agent_integration())
             if route == "/api/agent/config":
                 return self._json(api.agent_config_get())
+            if route == "/api/agent/models":
+                return self._json(api.agent_models())
             if route == "/api/duplicates":
                 return self._json(api.duplicates())
             if route == "/api/dupes/exact":
@@ -1022,6 +1037,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/export": lambda: api.export(body),
             "/api/agent/sync": lambda: api.agent_sync(body),
             "/api/agent/config": lambda: api.agent_config_save(body),
+            "/api/agent/models": lambda: api.agent_models(body),
             "/api/agent/chat": lambda: api.agent_chat(body),
             "/api/agent/test": lambda: api.agent_test(body),
             "/api/settings": lambda: api.save_settings(body),

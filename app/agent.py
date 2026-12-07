@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import paths, settings
 
@@ -118,8 +120,26 @@ def _mask_key(key: str) -> str:
     return f"{key[:3]}…{key[-4:]}"
 
 
+def _base_is_local(base: str) -> bool:
+    """本机 / 局域网模型（Ollama、LM Studio 等）通常不需要 API Key。"""
+    try:
+        host = (urlparse(str(base or "").strip()).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return bool(address.is_loopback or address.is_private)
+    except ValueError:
+        return False
+
+
 def public_config() -> dict:
     cfg = load_config()
+    local = _base_is_local(cfg["base_url"])
     return {
         "ok": True,
         "base_url": cfg["base_url"],
@@ -128,7 +148,9 @@ def public_config() -> dict:
         "max_steps": cfg["max_steps"],
         "has_key": bool(cfg["api_key"]),
         "key_masked": _mask_key(cfg["api_key"]),
-        "configured": bool(cfg["api_key"] and cfg["base_url"] and cfg["model"]),
+        "local": local,
+        "needs_key": bool(cfg["base_url"]) and not local,
+        "configured": bool(cfg["base_url"] and cfg["model"] and (cfg["api_key"] or local)),
         "endpoint": (_candidate_urls(cfg["base_url"]) or [""])[0],
     }
 
@@ -232,16 +254,13 @@ def _candidate_urls(base: str) -> list[str]:
 
 def _post_json(url: str, api_key: str, payload: dict, timeout: float = 180) -> dict:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "ChatSeek-Agent/1.0",
-        },
-        method="POST",
-    )
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "ChatSeek-Agent/1.0",
+    }
+    if str(api_key or "").strip():
+        headers["Authorization"] = f"Bearer {str(api_key).strip()}"
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8", "replace")
@@ -268,6 +287,37 @@ def _post_json(url: str, api_key: str, payload: dict, timeout: float = 180) -> d
         raise AgentError(f"模型返回了无法解析的内容：{raw[:200]}") from exc
 
 
+def _get_json(url: str, api_key: str, timeout: float = 30) -> dict:
+    headers = {"User-Agent": "ChatSeek-Agent/1.0", "Accept": "application/json"}
+    if str(api_key or "").strip():
+        headers["Authorization"] = f"Bearer {str(api_key).strip()}"
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        message = raw[:300]
+        try:
+            parsed = json.loads(raw)
+            message = (
+                parsed.get("error", {}).get("message")
+                if isinstance(parsed.get("error"), dict)
+                else parsed.get("message")
+            ) or message
+        except Exception:
+            pass
+        raise AgentError(f"模型列表接口返回 {exc.code}：{message}") from exc
+    except urllib.error.URLError as exc:
+        raise AgentError(f"读取模型列表失败：{exc.reason}") from exc
+    except Exception as exc:
+        raise AgentError(f"读取模型列表失败：{exc}") from exc
+    try:
+        return json.loads(raw)
+    except Exception as exc:
+        raise AgentError(f"模型列表返回了无法解析的内容：{raw[:200]}") from exc
+
+
 def _chat_once(api_key: str, payload: dict, base: str) -> dict:
     errors = []
     for url in _candidate_urls(base):
@@ -278,6 +328,81 @@ def _chat_once(api_key: str, payload: dict, base: str) -> dict:
             if "404" not in str(exc) and "Not Found" not in str(exc):
                 raise
     raise AgentError(errors[0] if errors else "Base URL 无效")
+
+
+def _model_urls(base: str) -> list[str]:
+    base = str(base or "").strip().rstrip("/")
+    if not re.match(r"^https?://", base, re.I):
+        return []
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")].rstrip("/")
+    if base.endswith("/models"):
+        return [base]
+    if base.endswith("/v1"):
+        return [base + "/models"]
+    return [base + "/v1/models", base + "/models"]
+
+
+def _model_ids(payload: dict) -> list[str]:
+    found: list[str] = []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, str):
+                found.append(item)
+            elif isinstance(item, dict):
+                found.append(str(item.get("id") or item.get("name") or ""))
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if isinstance(models, list):
+        for item in models:
+            if isinstance(item, str):
+                found.append(item)
+            elif isinstance(item, dict):
+                found.append(str(item.get("name") or item.get("model") or item.get("id") or ""))
+    result: list[str] = []
+    seen: set[str] = set()
+    for name in found:
+        name = name.strip()
+        key = name.lower()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        result.append(name)
+    result.sort(key=str.lower)
+    return result[:300]
+
+
+def list_models(body: dict | None = None) -> dict:
+    body = body or {}
+    cfg = load_config()
+    base = str(body.get("base_url") or cfg["base_url"] or "").strip()
+    api_key = str(body.get("api_key") or "").strip() or cfg["api_key"]
+    if not base:
+        raise AgentError("请先填写 Base URL")
+    local = _base_is_local(base)
+    if not api_key and not local:
+        raise AgentError("远程模型服务需要 API Key 才能读取模型列表；也可以直接在模型框里手动填写")
+    errors: list[str] = []
+    for url in _model_urls(base):
+        try:
+            payload = _get_json(url, api_key)
+            names = _model_ids(payload)
+            if names:
+                return {"ok": True, "models": names, "endpoint": url, "local": local}
+        except AgentError as exc:
+            errors.append(str(exc))
+    # Ollama 原生接口兜底：/api/tags
+    if local:
+        try:
+            parsed = urlparse(base)
+            root = f"{parsed.scheme}://{parsed.netloc}"
+            payload = _get_json(root.rstrip("/") + "/api/tags", api_key)
+            names = _model_ids(payload)
+            if names:
+                return {"ok": True, "models": names, "endpoint": root + "/api/tags", "local": True}
+        except AgentError as exc:
+            errors.append(str(exc))
+    raise AgentError("没有读取到模型列表。可以确认服务已启动，或直接在模型框里手动填写。" + (f"（{errors[-1]}）" if errors else ""))
 
 
 def _content_text(value) -> str:
@@ -453,14 +578,14 @@ def _platform_label() -> str:
 def run_chat(base_url: str, body: dict) -> dict:
     cfg = load_config()
     api_key = cfg["api_key"]
-    if not api_key:
+    if not cfg["base_url"] or not cfg["model"]:
+        return {"ok": False, "code": "need_config", "message": "模型配置不完整，请检查 Base URL 与模型名。"}
+    if not api_key and not _base_is_local(cfg["base_url"]):
         return {
             "ok": False,
             "code": "need_config",
-            "message": "还没有配置模型。先在「AI 助手 → 模型设置」里填写 Base URL、模型名和 API Key。",
+            "message": "远程模型需要 API Key；如果用的是本机 Ollama / LM Studio，Base URL 填 127.0.0.1 或 localhost 即可留空。",
         }
-    if not cfg["base_url"] or not cfg["model"]:
-        return {"ok": False, "code": "need_config", "message": "模型配置不完整，请检查 Base URL 与模型名。"}
 
     history = body.get("messages") or []
     if not isinstance(history, list) or not history:
@@ -581,10 +706,10 @@ def test_connection(body: dict) -> dict:
     api_key = str(body.get("api_key") or "").strip() or cfg["api_key"]
     base = str(body.get("base_url") or cfg["base_url"]).strip()
     model = str(body.get("model") or cfg["model"]).strip()
-    if not api_key:
-        raise AgentError("还没有填写 API Key")
     if not base or not model:
         raise AgentError("Base URL 与模型名不能为空")
+    if not api_key and not _base_is_local(base):
+        raise AgentError("远程模型需要 API Key；本机 Ollama / LM Studio 可以留空")
     started = time.time()
     data = _chat_once(
         api_key,

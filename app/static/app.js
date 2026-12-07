@@ -36,7 +36,7 @@ const state = {
   changelog: null,
   agent: null,
   agentTab: 'quick',
-  assistant: { loaded: false, busy: false, pending: false, messages: [], config: null },
+  assistant: { loaded: false, busy: false, pending: false, messages: [], config: null, models: [] },
   justUpdated: false,
   previousVersion: '',
 }
@@ -1500,6 +1500,90 @@ const ASSISTANT_PRESETS = {
   ollama: { base_url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
 }
 
+function assistantIsLocalBase(base) {
+  try {
+    const host = new URL(String(base || '').trim()).hostname.toLowerCase()
+    if (!host) return false
+    if (['localhost', '127.0.0.1', '::1', '[::1]'].includes(host) || host.endsWith('.local')) return true
+    if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return true
+    const match = host.match(/^172\.(\d+)\./)
+    return Boolean(match && Number(match[1]) >= 16 && Number(match[1]) <= 31)
+  } catch {
+    return false
+  }
+}
+
+function assistantUpdateKeyHint(data) {
+  const base = ($('#assistantBaseUrl') || {}).value || ''
+  const local = data ? Boolean(data.local) : assistantIsLocalBase(base)
+  const hint = $('#assistantKeyHint')
+  const optional = $('#assistantKeyOptional')
+  if (hint) {
+    if (data && data.has_key) hint.textContent = `已保存 Key：${data.key_masked}`
+    else if (local) hint.textContent = '本机模型：API Key 可以留空'
+    else hint.textContent = '远程模型：需要填写 API Key'
+  }
+  if (optional) optional.textContent = local ? '本机可留空' : '远程必填'
+}
+
+function assistantFillModels(models) {
+  const list = $('#assistantModelOptions')
+  const select = $('#assistantModelSelect')
+  const names = models || []
+  if (list) list.innerHTML = names.map((name) => `<option value="${esc(name)}"></option>`).join('')
+  if (select) {
+    select.innerHTML = names.length
+      ? `<option value="">已识别 ${names.length} 个模型，点这里选择…</option>${names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`
+      : ''
+    select.hidden = !names.length
+    const current = (($('#assistantModel') || {}).value || '').trim()
+    select.value = names.includes(current) ? current : ''
+  }
+}
+
+async function loadAssistantModels(showToast = false) {
+  if (state.assistant.loadingModels) return
+  const btn = $('#assistantFetchModels')
+  const base = (($('#assistantBaseUrl') || {}).value || '').trim()
+  const model = ($('#assistantModel') || {}).value || ''
+  const key = (($('#assistantApiKey') || {}).value || '').trim()
+  if (!base) {
+    if (showToast) toast('先填写 Base URL', 'error')
+    return
+  }
+  state.assistant.loadingModels = true
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '获取中…'
+  }
+  try {
+    const body = { base_url: base }
+    if (key) body.api_key = key
+    const data = await api('/api/agent/models', { method: 'POST', body: JSON.stringify(body) })
+    if (!data || data.ok === false || !Array.isArray(data.models)) {
+      if (showToast) toast((data && data.message) || '没有读取到模型列表', 'error')
+      return
+    }
+    state.assistant.models = data.models
+    assistantFillModels(data.models)
+    const current = $('#assistantModel')
+    if (current && !current.value.trim() && data.models.length) current.value = data.models[0]
+    const cfg = state.assistant.config || {}
+    assistantUpdateKeyHint({ local: data.local, has_key: cfg.has_key, key_masked: cfg.key_masked })
+    const hint = $('#assistantKeyHint')
+    if (hint) hint.textContent = `已识别 ${data.models.length} 个模型，可直接下拉选择${data.local ? '；本机模型 Key 可留空' : ''}`
+    if (showToast) toast(`已识别 ${data.models.length} 个模型`)
+  } catch (error) {
+    if (showToast) toast(error.message || '读取模型列表失败', 'error')
+  } finally {
+    state.assistant.loadingModels = false
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = '获取'
+    }
+  }
+}
+
 function assistantLoadMessages() {
   try {
     const raw = JSON.parse(localStorage.getItem(ASSISTANT_STORE) || '[]')
@@ -1583,14 +1667,15 @@ async function loadAssistantConfig() {
   if (model) model.value = data.model || ''
   if (key) key.value = ''
   const hint = $('#assistantKeyHint')
-  if (hint) hint.textContent = data.has_key ? `已保存 Key：${data.key_masked}` : '还没有保存 API Key'
+  if (hint) hint.textContent = data.has_key ? `已保存 Key：${data.key_masked}` : data.local ? '本机模型：API Key 可以留空' : '远程模型：需要填写 API Key'
   const sub = $('#assistantSub')
   if (sub) sub.textContent = data.configured ? `内置 Agent · 当前模型 ${data.model}` : '内置 Agent，直接用本机索引；只需要配置你自己的模型'
   const notice = $('#assistantNotice')
   if (notice) {
     notice.hidden = Boolean(data.configured)
-    notice.innerHTML = `${icon('i-alert')}<span>还没有配置模型。填好 Base URL、模型名和 API Key 后就能使用。不想用内置 AI 也没关系，左侧原有的检索、导出、清理功能不受影响。</span>`
+    notice.innerHTML = `${icon('i-alert')}<span>还没有配置模型。填好 Base URL 和模型名后就能使用；远程服务需要 API Key，本机模型可以留空。不想用内置 AI 也没关系，左侧原有的检索、导出、清理功能不受影响。</span>`
   }
+  assistantUpdateKeyHint(data)
   if (!data.configured) assistantShowConfig(true)
   return data
 }
@@ -1602,24 +1687,30 @@ function assistantShowConfig(show) {
   if (!panel.hidden) {
     const base = $('#assistantBaseUrl')
     if (base) base.focus()
+    if (state.assistant.config && !state.assistant.models.length) loadAssistantModels(false)
   }
 }
 
 async function saveAssistantConfig(showToast = true) {
+  const base = (($('#assistantBaseUrl') || {}).value || '').trim()
+  const model = (($('#assistantModel') || {}).value || '').trim()
+  const key = ($('#assistantApiKey') || {}).value || ''
+  if (!base || !model) {
+    toast('请填写 Base URL 和模型名', 'error')
+    return null
+  }
+  const local = assistantIsLocalBase(base)
+  if (!key.trim() && !local && !(state.assistant.config && state.assistant.config.has_key)) {
+    toast('远程模型需要 API Key；本机模型可以留空', 'error')
+    return null
+  }
   const body = {
-    base_url: ($('#assistantBaseUrl') || {}).value || '',
-    model: ($('#assistantModel') || {}).value || '',
+    base_url: base,
+    model,
     temperature: 0.3,
     max_steps: 8,
   }
-  const key = ($('#assistantApiKey') || {}).value || ''
   if (key.trim()) body.api_key = key.trim()
-  if (!state.assistant.config || !state.assistant.config.has_key) {
-    if (!key.trim()) {
-      toast('请填写 API Key', 'error')
-      return null
-    }
-  }
   const data = await api('/api/agent/config', { method: 'POST', body: JSON.stringify(body) })
   if (!data || data.ok === false) {
     toast((data && data.message) || '保存失败', 'error')
@@ -1627,6 +1718,7 @@ async function saveAssistantConfig(showToast = true) {
   }
   state.assistant.config = data
   await loadAssistantConfig()
+  if (data.configured) loadAssistantModels(false)
   assistantShowConfig(false)
   if (showToast) toast('模型配置已保存')
   return data
@@ -2080,6 +2172,21 @@ function bindEvents() {
     }
   })
   $('#assistantSend').addEventListener('click', () => sendAssistant())
+  $('#assistantFetchModels').addEventListener('click', () => loadAssistantModels(true))
+  $('#assistantModelSelect').addEventListener('change', (event) => {
+    const value = event.target.value
+    if (!value) return
+    const input = $('#assistantModel')
+    if (input) input.value = value
+  })
+  $('#assistantBaseUrl').addEventListener('input', () => assistantUpdateKeyHint())
+  $('#assistantBaseUrl').addEventListener('change', () => {
+    assistantUpdateKeyHint()
+    loadAssistantModels(false)
+  })
+  $('#assistantApiKey').addEventListener('change', () => {
+    if ((($('#assistantApiKey') || {}).value || '').trim()) loadAssistantModels(true)
+  })
   $('#assistantInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -2097,7 +2204,13 @@ function bindEvents() {
       if (!preset) return
       $('#assistantBaseUrl').value = preset.base_url
       $('#assistantModel').value = preset.model
-      $('#assistantApiKey').focus()
+      assistantUpdateKeyHint()
+      const local = assistantIsLocalBase(preset.base_url)
+      if (local) $('#assistantModel').focus()
+      else $('#assistantApiKey').focus()
+      if (local || (state.assistant.config && state.assistant.config.has_key) || (($('#assistantApiKey') || {}).value || '').trim()) {
+        loadAssistantModels(true)
+      }
     })
   })
   $$('.assistant-suggestions button').forEach((btn) => {

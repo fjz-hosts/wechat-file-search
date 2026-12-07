@@ -608,6 +608,16 @@ h1 { font-size: 22px; line-height: 1.3; margin: 0; letter-spacing: -.2px; }
   outline: 0;
 }
 .assistant-form input:focus { border-color: #9fe3bf; box-shadow: 0 0 0 3px rgba(7,193,96,.09); }
+.assistant-model-row { display: flex; gap: 6px; }
+.assistant-model-row input { flex: 1; min-width: 0; }
+.assistant-model-row .btn { flex: 0 0 auto; height: 34px; padding: 0 10px; }
+.assistant-model-select {
+  width: 100%; height: 30px; margin-top: 2px; padding: 0 8px;
+  border: 1px solid var(--line-strong); border-radius: 8px;
+  background: #fff; color: var(--text); font-size: 11.5px; outline: 0;
+}
+.assistant-model-select:focus { border-color: #9fe3bf; }
+.assistant-optional { margin-left: 4px; color: var(--brand-deep); font-size: 10.5px; font-weight: 400; }
 .assistant-config-actions {
   display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap;
 }
@@ -724,19 +734,21 @@ h1 { font-size: 22px; line-height: 1.3; margin: 0; letter-spacing: -.2px; }
 }
 
 /* ---------------- 接入 Agent ---------------- */
-.agent-card { width: min(900px, 96vw); max-height: 88vh; }
+.agent-card { width: min(900px, 96vw); max-height: 88vh; overflow: hidden; }
 .agent-tabs {
-  display: flex; gap: 4px; padding: 10px 20px 0;
-  border-bottom: 1px solid var(--line); overflow-x: auto;
+  flex: 0 0 auto; display: flex; gap: 4px; min-height: 45px;
+  padding: 10px 20px 0; border-bottom: 1px solid var(--line);
+  overflow-x: auto; overflow-y: hidden;
 }
 .agent-tabs button {
+  flex: 0 0 auto;
   border: 0; background: transparent; color: var(--text-3);
   font-size: 13px; padding: 9px 13px 11px; border-radius: 9px 9px 0 0;
   border-bottom: 2px solid transparent; white-space: nowrap;
 }
 .agent-tabs button:hover { color: var(--text); background: #f6f9f7; }
 .agent-tabs button.active { color: var(--brand-deep); border-bottom-color: var(--brand); font-weight: 700; }
-.agent-body { overflow: auto; padding: 18px 24px 22px; }
+.agent-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 18px 24px 22px; }
 .agent-loading { color: var(--text-3); font-size: 13px; margin: 10px 0; }
 .agent-hero {
   display: flex; gap: 14px; align-items: flex-start;
@@ -795,6 +807,7 @@ h1 { font-size: 22px; line-height: 1.3; margin: 0; letter-spacing: -.2px; }
 .agent-table td:first-child { white-space: nowrap; color: var(--text); font-weight: 600; }
 .agent-table tr:last-child td { border-bottom: 0; }
 .agent-foot {
+  flex: 0 0 auto;
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   padding: 13px 24px; border-top: 1px solid var(--line); background: #fbfcfb;
   border-radius: 0 0 20px 20px;
@@ -821,7 +834,7 @@ h1 { font-size: 22px; line-height: 1.3; margin: 0; letter-spacing: -.2px; }
   animation: modalIn .2s ease-out;
 }
 @keyframes modalIn { from { opacity: 0; transform: translateY(10px) scale(.985); } }
-.modal-head { display: flex; align-items: flex-start; gap: 16px; padding: 22px 24px 16px; border-bottom: 1px solid var(--line); }
+.modal-head { display: flex; align-items: flex-start; gap: 16px; padding: 22px 24px 16px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 .modal-head h2 { margin: 0; font-size: 18px; }
 .modal-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--text-3); }
 .modal-head .icon-btn { margin-left: auto; }

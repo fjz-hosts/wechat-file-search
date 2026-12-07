@@ -4,7 +4,7 @@ ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支�
 
 - Windows 桌面端（Electron 壳 + 本机 Python 服务），双击即用
 - 左侧一键切换「微信 / QQ」，两个平台各自独立的目录、索引、统计与重复文件视图
-- 内置 AI 助手：填自己的 Base URL、模型名和 API Key 就能对话，不需要配置 MCP；也可把能力接进 Trae / DeepSeek Harness
+- 内置 AI 助手：填自己的 Base URL、模型名；远程服务填 API Key，本机模型可留空，不用配置 MCP；也可把能力接进 Trae / DeepSeek Harness
 - AI 要原图 / 原文件时，直接把微信 / QQ 原始文件准备成本地副本发给用户，图片自动解密为 jpg
 - 应用自身不上传文件、索引、搜索词或聊天内容；内置 AI 只在你配置模型后，把对话与工具结果发给你选择的模型服务商
 - 安装包发布在 GitHub Releases，客户端经国内镜像自动检测更新；更新全程静默，只沿用上次安装位置
@@ -36,7 +36,7 @@ ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支�
 
 有两种方式，任选其一：
 
-1. **软件内置 AI 助手**：左侧「AI 助手」，填 Base URL、模型名、API Key 即可，不需要安装 MCP；
+1. **软件内置 AI 助手**：左侧「AI 助手」，填 Base URL 和模型名即可；远程服务填 API Key，本机模型可留空，不需要安装 MCP；
 2. **接进 Trae / DSH 等客户端**：用下面的 MCP + 技能，或点右上角「接入 Agent」按客户端配置。
 
 ChatSeek 可以把本地索引能力交给支持 MCP 的 AI 客户端（Claude Desktop、Trae / Trae CN、DeepSeek Harness、Cursor、Windsurf 等）：
