@@ -6,6 +6,7 @@ import mimetypes
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -13,7 +14,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import APP_NAME, __version__, chat, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, platforms, qq_keyextract, scanner, settings
+from . import APP_NAME, __version__, agent, chat, chat_source, cleanup, db, detect, enrich, imagecrypt, paths, platforms, qq_keyextract, scanner, settings
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -55,8 +56,282 @@ def _unique_target(target: Path, name: str) -> Path:
     return target / f"{stem}_{int(time.time())}{suffix}"
 
 
+def _local_appdata() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home())
+
+
+def _integration_dir() -> Path | None:
+    """MCP / 技能源文件目录：开发时在仓库 integration/，打包后在 resources/integration。"""
+    candidates: list[Path] = []
+    frozen_dir = getattr(sys, "_MEIPASS", "")
+    if frozen_dir:
+        candidates.append(Path(frozen_dir) / "integration")
+    candidates.append(Path(__file__).resolve().parent.parent / "integration")
+    candidates.append(paths.app_dir() / "integration")
+    for candidate in candidates:
+        if (candidate / "chatseek_mcp.py").is_file():
+            return candidate
+    return None
+
+
+def _mcp_target() -> Path:
+    return _local_appdata() / APP_NAME / "mcp" / "chatseek_mcp.py"
+
+
+def _mcp_version(path: Path) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:60]:
+            if line.startswith("VERSION"):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return ""
+
+
+def _skill_version(path: Path) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:20]:
+            if line.strip().startswith("version:"):
+                return line.split(":", 1)[1].strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return ""
+
+
+def _python_exe() -> str:
+    exe = Path(sys.executable)
+    if exe.name.lower() == "python.exe" and exe.exists():
+        return str(exe)
+    roots = [
+        _local_appdata() / "Programs" / "Python",
+        Path(os.environ.get("ProgramFiles") or ""),
+        Path(os.environ.get("ProgramFiles(x86)") or ""),
+    ]
+    for root in roots:
+        try:
+            if not str(root) or not root.exists():
+                continue
+            found = sorted(root.glob("Python3*/python.exe"), key=lambda item: item.as_posix(), reverse=True)
+            if found:
+                return str(found[0])
+        except Exception:
+            continue
+    return shutil.which("python") or ""
+
+
+def _project_root() -> str:
+    root = paths.app_dir()
+    if (root / "app" / "main.py").is_file():
+        return str(root)
+    return ""
+
+
+def _sync_mcp_file() -> dict:
+    source = _integration_dir()
+    if not source:
+        return {"ok": False, "message": "没有找到集成源文件 integration/chatseek_mcp.py"}
+    src = source / "chatseek_mcp.py"
+    target = _mcp_target()
+    try:
+        payload = src.read_bytes()
+        if target.is_file() and target.read_bytes() == payload:
+            return {"ok": True, "changed": False, "path": str(target), "version": _mcp_version(target)}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_file():
+            shutil.copy2(target, target.with_name(target.name + ".bak"))
+        target.write_bytes(payload)
+        return {"ok": True, "changed": True, "path": str(target), "version": _mcp_version(target)}
+    except Exception as exc:
+        return {"ok": False, "message": f"同步 MCP 服务失败：{exc}"}
+
+
+def _skill_roots() -> list[Path]:
+    home = Path.home()
+    roots = []
+    for rel in (".dsh/skills", ".trae-cn/skills", ".trae/skills"):
+        path = home / rel
+        if path.exists() or path.parent.exists():
+            roots.append(path)
+    return roots
+
+
+def _sync_skills() -> dict:
+    source = _integration_dir()
+    if not source:
+        return {"ok": False, "message": "没有找到技能源目录 integration/skill/chatseek"}
+    src = source / "skill" / "chatseek"
+    if not (src / "SKILL.md").is_file():
+        return {"ok": False, "message": "技能源目录缺少 SKILL.md"}
+    results = []
+    for root in _skill_roots():
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, root / "chatseek", dirs_exist_ok=True)
+            results.append({"path": str(root / "chatseek"), "ok": True})
+        except Exception as exc:
+            results.append({"path": str(root / "chatseek"), "ok": False, "message": str(exc)})
+    if not results:
+        return {"ok": True, "skipped": True, "roots": []}
+    return {"ok": all(item["ok"] for item in results), "roots": results}
+
+
+def _trae_configs() -> list[Path]:
+    appdata = Path(os.environ.get("APPDATA") or "")
+    paths_found = []
+    for name in ("Trae CN", "Trae"):
+        path = appdata / name / "User" / "mcp.json"
+        if path.parent.exists():
+            paths_found.append(path)
+    return paths_found
+
+
+def _sync_trae_configs() -> dict:
+    python = _python_exe()
+    mcp = _mcp_target()
+    if not python:
+        return {"ok": False, "message": "没有找到 python.exe，请先安装 Python 3"}
+    env = {"CHATSEEK_MCP_PRIVACY": "content"}
+    project = _project_root()
+    if project:
+        env["CHATSEEK_PROJECT"] = project
+    results = []
+    for path in _trae_configs():
+        try:
+            data = {}
+            if path.is_file():
+                raw = path.read_text(encoding="utf-8-sig")
+                if raw.strip():
+                    data = json.loads(raw)
+                shutil.copy2(path, path.with_name(path.name + f".bak-{time.strftime('%Y%m%d-%H%M%S')}"))
+            servers = data.get("mcpServers")
+            if not isinstance(servers, dict):
+                servers = {}
+            servers["chatseek"] = {"command": python, "args": [str(mcp)], "env": env}
+            data["mcpServers"] = servers
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            results.append({"path": str(path), "ok": True})
+        except Exception as exc:
+            results.append({"path": str(path), "ok": False, "message": str(exc)})
+    if not results:
+        return {"ok": True, "skipped": True, "configs": []}
+    return {"ok": all(item["ok"] for item in results), "configs": results}
+
+
+def _dsh_configs() -> list[Path]:
+    profiles = Path.home() / ".dsh" / "profiles"
+    found = []
+    try:
+        for path in profiles.glob("*/cordis.patch.yml"):
+            try:
+                if "chatseek:" in path.read_text(encoding="utf-8", errors="replace"):
+                    found.append(path)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return found
+
+
+def _yaml_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _chatseek_yaml_block(indent: str, python: str, mcp: str, project: str) -> list[str]:
+    lines = [
+        f"{indent}chatseek:",
+        f"{indent}  transport: stdio",
+        f"{indent}  command: {_yaml_quote(python)}",
+        f"{indent}  args:",
+        f"{indent}    - {_yaml_quote(mcp)}",
+        f"{indent}  env:",
+        f"{indent}    CHATSEEK_MCP_PRIVACY: content",
+    ]
+    if project:
+        lines.append(f"{indent}    CHATSEEK_PROJECT: {_yaml_quote(project)}")
+    return lines
+
+
+def _sync_dsh_configs() -> dict:
+    python = _python_exe()
+    mcp = _mcp_target()
+    if not python:
+        return {"ok": False, "message": "没有找到 python.exe，请先安装 Python 3"}
+    project = _project_root()
+    results = []
+    for path in _dsh_configs():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            replaced = False
+            for index, line in enumerate(lines):
+                if line.strip() != "chatseek:":
+                    continue
+                indent = line[: len(line) - len(line.lstrip())]
+                if len(indent) < 4:
+                    continue
+                end = len(lines)
+                for cursor in range(index + 1, len(lines)):
+                    raw = lines[cursor]
+                    if not raw.strip():
+                        continue
+                    current = raw[: len(raw) - len(raw.lstrip())]
+                    if len(current) <= len(indent):
+                        end = cursor
+                        break
+                block = _chatseek_yaml_block(indent, python, str(mcp), project)
+                lines = lines[:index] + block + lines[end:]
+                replaced = True
+                break
+            if not replaced:
+                results.append({"path": str(path), "ok": False, "message": "没有找到 chatseek MCP 配置块"})
+                continue
+            shutil.copy2(path, path.with_name(path.name + f".bak-{time.strftime('%Y%m%d-%H%M%S')}"))
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            results.append({"path": str(path), "ok": True})
+        except Exception as exc:
+            results.append({"path": str(path), "ok": False, "message": str(exc)})
+    if not results:
+        return {"ok": True, "skipped": True, "configs": []}
+    return {"ok": all(item["ok"] for item in results), "configs": results}
+
+
+def _redact_settings(conf: dict) -> dict:
+    """返回给页面 / 前端的设置副本：密钥只保留“是否已保存”。"""
+    data = dict(conf)
+    for secret in ("image_key", "qq_key"):
+        data[secret] = "已保存" if data.get(secret) else ""
+    agent_conf = dict(data.get("agent") or {})
+    if agent_conf.get("api_key"):
+        agent_conf["api_key"] = "已保存"
+    data["agent"] = agent_conf
+    return data
+
+
+def _content_disposition(filename: str) -> str:
+    name = Path(filename or "file").name or "file"
+    fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name) or "file"
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
+
+
+def _tool_summaries(path: Path) -> list[dict]:
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("chatseek_mcp_meta", path)
+        if not spec or not spec.loader:
+            return []
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return [
+            {"name": item.get("name", ""), "description": item.get("description", "")}
+            for item in module.tool_definitions()
+        ]
+    except Exception:
+        return []
+
+
 class Api:
     def __init__(self) -> None:
+        self.base_url = ""
         db.init()
         scanner.job()
         conf = settings.load()
@@ -65,6 +340,11 @@ class Api:
         self.just_updated = bool(previous and previous != __version__)
         if previous != __version__:
             settings.save({"last_run_version": __version__})
+        # 启动时把随包 / 仓库里的 MCP 服务同步到固定位置，客户端「接入 Agent」随时可用
+        try:
+            _sync_mcp_file()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ GET
     def health(self) -> dict:
@@ -173,6 +453,171 @@ class Api:
             return {"ok": False, "message": "文件不存在或索引已更新"}
         item["ok"] = True
         return item
+
+    def file_raw(self, query: dict) -> tuple[bytes, str, str] | None:
+        """原始文件字节流：微信图片先解密，其他文件按原名返回。"""
+        file_id = _safe_int(query.get("id", [""])[0])
+        item = db.get_file(file_id)
+        if not item:
+            return None
+        if item.get("category") == "图片":
+            found = self.media_orig(query)
+            if not found:
+                return None
+            data, _ = found
+            name = f"图片_{time.strftime('%Y%m%d-%H%M', time.localtime(float(item.get('mtime') or time.time())))}_{file_id}.jpg"
+            return data, "image/jpeg", name
+        source = Path(str(item.get("path") or ""))
+        if not source.is_file():
+            return None
+        try:
+            data = source.read_bytes()
+        except Exception:
+            return None
+        ctype = mimetypes.guess_type(str(item.get("name") or ""))[0] or "application/octet-stream"
+        return data, ctype, str(item.get("name") or source.name)
+
+    def agent_integration(self) -> dict:
+        sync = _sync_mcp_file()
+        mcp_path = _mcp_target()
+        python = _python_exe()
+        project = _project_root()
+        source = _integration_dir()
+        tools = _tool_summaries(mcp_path if mcp_path.is_file() else (source / "chatseek_mcp.py" if source else Path()))
+        mcp_version = _mcp_version(mcp_path) if mcp_path.is_file() else ""
+        if source:
+            source_version = _mcp_version(source / "chatseek_mcp.py")
+            mcp_version = mcp_version or source_version
+
+        skills = []
+        for name, rel in (("DeepSeek Harness", ".dsh/skills"), ("Trae CN", ".trae-cn/skills"), ("Trae", ".trae/skills")):
+            root = Path.home() / rel
+            skill = root / "chatseek" / "SKILL.md"
+            if not root.exists() and not root.parent.exists():
+                continue
+            skills.append(
+                {
+                    "name": name,
+                    "path": str(skill),
+                    "root": str(root),
+                    "installed": skill.is_file(),
+                    "version": _skill_version(skill),
+                }
+            )
+
+        clients = []
+        for path in _trae_configs():
+            registered = False
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig") or "{}")
+                registered = isinstance(data.get("mcpServers"), dict) and "chatseek" in data["mcpServers"]
+            except Exception:
+                pass
+            clients.append({"name": path.parent.parent.name, "config": str(path), "registered": registered})
+        for path in _dsh_configs():
+            clients.append({"name": "DeepSeek Harness", "config": str(path), "registered": True})
+
+        trae_entry = {
+            "mcpServers": {
+                "chatseek": {
+                    "command": python or "C:\\path\\to\\python.exe",
+                    "args": [str(mcp_path)],
+                    "env": {"CHATSEEK_MCP_PRIVACY": "content", **({"CHATSEEK_PROJECT": project} if project else {})},
+                }
+            }
+        }
+        dsh_snippet = "\n".join(
+            [
+                "- id: mcp-manager",
+                "  config:",
+                "    servers:",
+                f"      chatseek:",
+                "        transport: stdio",
+                f"        command: {_yaml_quote(python or 'C:\\path\\to\\python.exe')}",
+                "        args:",
+                f"          - {_yaml_quote(str(mcp_path))}",
+                "        env:",
+                "          CHATSEEK_MCP_PRIVACY: content",
+                *([f"          CHATSEEK_PROJECT: {_yaml_quote(project)}"] if project else []),
+            ]
+        )
+        cli = "\n".join(
+            [
+                f'& "{python or "python.exe"}" "{mcp_path}" --list-tools',
+                f'& "{python or "python.exe"}" "{mcp_path}" --cli search --args "{{\\"q\\":\\"合同\\"}}"',
+                f'& "{python or "python.exe"}" "{mcp_path}" --cli send_file --args "{{\\"ids\\":[1,2]}}"',
+            ]
+        )
+        return {
+            "ok": True,
+            "app_version": __version__,
+            "mcp": {
+                "path": str(mcp_path),
+                "ready": mcp_path.is_file(),
+                "version": mcp_version,
+                "python": python,
+                "source": str(source) if source else "",
+                "sync": sync,
+            },
+            "project_root": project,
+            "outbox": str(paths.home_dir() / "outbox"),
+            "skills": skills,
+            "clients": clients,
+            "tools": tools,
+            "snippets": {
+                "trae_json": json.dumps(trae_entry, ensure_ascii=False, indent=2),
+                "dsh_yaml": dsh_snippet,
+                "generic_json": json.dumps(trae_entry, ensure_ascii=False, indent=2),
+                "cli": cli,
+            },
+        }
+
+    def agent_sync(self, body: dict) -> dict:
+        targets = body.get("targets") or ["mcp", "skills", "trae", "dsh"]
+        targets = [str(item) for item in targets if isinstance(item, str)]
+        results: dict[str, object] = {}
+        if "mcp" in targets:
+            results["mcp"] = _sync_mcp_file()
+        if "skills" in targets:
+            results["skills"] = _sync_skills()
+        if "trae" in targets:
+            results["trae"] = _sync_trae_configs()
+        if "dsh" in targets:
+            results["dsh"] = _sync_dsh_configs()
+        return {
+            "ok": True,
+            "results": results,
+            "hint": "同步完成。完全退出并重启 Trae / DeepSeek Harness 后，MCP 与新技能才会生效。",
+            "integration": self.agent_integration(),
+        }
+
+    # ------------------------------------------------------------------ 内置 AI 助手
+    def agent_config_get(self) -> dict:
+        return agent.public_config()
+
+    def agent_config_save(self, body: dict) -> dict:
+        try:
+            return agent.save_config(body)
+        except agent.AgentError as exc:
+            return {"ok": False, "message": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "message": f"保存失败：{exc}"}
+
+    def agent_chat(self, body: dict) -> dict:
+        try:
+            return agent.run_chat(self.base_url, body)
+        except agent.AgentError as exc:
+            return {"ok": False, "message": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+
+    def agent_test(self, body: dict) -> dict:
+        try:
+            return agent.test_connection(body)
+        except agent.AgentError as exc:
+            return {"ok": False, "message": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
 
     def duplicates(self) -> dict:
         data = db.duplicates(platform=settings.current_platform())
@@ -421,7 +866,7 @@ class Api:
 
     def save_settings(self, body: dict) -> dict:
         data = settings.save(body)
-        return {"ok": True, "settings": data}
+        return {"ok": True, "settings": _redact_settings(data)}
 
     def rescan_root(self, body: dict) -> dict:
         return scanner.job().start(full=True, platform=settings.current_platform())
@@ -435,11 +880,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ------------------------------------------------------------------ 工具
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _send(self, status: int, body: bytes, content_type: str, extra_headers: dict | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -492,6 +939,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.search(query))
             if route == "/api/file":
                 return self._json(api.file(query))
+            if route == "/api/file/raw":
+                found = api.file_raw(query)
+                if not found:
+                    return self._send(404, b"not found", "text/plain; charset=utf-8")
+                data, ctype, filename = found
+                return self._send(200, data, ctype, {"Content-Disposition": _content_disposition(filename)})
+            if route == "/api/agent-integration":
+                return self._json(api.agent_integration())
+            if route == "/api/agent/config":
+                return self._json(api.agent_config_get())
             if route == "/api/duplicates":
                 return self._json(api.duplicates())
             if route == "/api/dupes/exact":
@@ -505,7 +962,8 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/api/key":
                 return self._json(api.key_status())
             if route == "/api/settings":
-                return self._json({"settings": settings.load(), "home": str(paths.home_dir()),
+                conf = _redact_settings(settings.load())
+                return self._json({"settings": conf, "home": str(paths.home_dir()),
                                    "platform": settings.current_platform(),
                                    "platforms": platforms.all_platforms()})
             if route == "/api/changelog":
@@ -562,6 +1020,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/reveal": lambda: api.reveal(body),
             "/api/copy_path": lambda: api.copy_path(body),
             "/api/export": lambda: api.export(body),
+            "/api/agent/sync": lambda: api.agent_sync(body),
+            "/api/agent/config": lambda: api.agent_config_save(body),
+            "/api/agent/chat": lambda: api.agent_chat(body),
+            "/api/agent/test": lambda: api.agent_test(body),
             "/api/settings": lambda: api.save_settings(body),
             "/api/platform": lambda: api.set_platform(body),
             "/api/rescan": lambda: api.rescan_root(body),
@@ -633,5 +1095,6 @@ def serve(port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
     httpd = _Server((host, port), Handler)
     httpd.daemon_threads = True
     httpd.api = api  # type: ignore[attr-defined]
+    api.base_url = f"http://{host}:{httpd.server_address[1]}"
     threading.Thread(target=_key_watcher, name="wxs-key-watch", daemon=True).start()
     return httpd

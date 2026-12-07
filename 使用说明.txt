@@ -4,7 +4,8 @@ ChatSeek · 使用说明
 一、这是什么
   ChatSeek 把微信、QQ 聊天里收到的文档、图片、视频、语音做一个本地索引，
   输入关键词就能找到文件；还支持重复文件识别、批量导出与清理。
-  所有数据都在本机；除检查更新与可选的数据后台外不联网。
+  所有数据都在本机；除检查更新、可选的数据后台，以及你主动配置的
+  内置 AI 助手外不联网。内置助手会把问题与工具读到的内容发给你选择的模型服务商。
 
   左侧顶部可以一键切换「微信 / QQ」，两个平台的目录、索引、统计互不干扰。
 
@@ -77,3 +78,35 @@ ChatSeek · 使用说明
   · 自动更新：每次启动软件 2 秒后检查一次，之后每 4 小时一次；
     没有新版本不弹窗，有新版本后台下载，下载完只提示一次重启。
   · 视频可以看封面，但暂不支持搜索视频里说过的话。
+
+九、接入 AI Agent（MCP / 技能）
+  右上角「接入 Agent」可以把这个项目的检索能力交给 Trae、DeepSeek Harness
+  或其他支持 MCP 的 AI 使用，里面按客户端写了完整的安装与用法。
+  · 快速接入：一键把 MCP 服务同步到 %LOCALAPPDATA%\ChatSeek\mcp，
+    并把技能同步到 ~/.dsh/skills/chatseek 与 ~/.trae-cn/skills/chatseek。
+  · Trae：按弹窗里的 JSON 写入 MCP 设置，重启后技能面板出现 chatseek，
+    支持斜杠时直接输入 /chatseek 帮我查最近 30 天的图片。
+  · DeepSeek Harness：按弹窗里的 YAML 写入 cordis.patch.yml，重启 DSH，
+    在技能中心看到 chatseek 后用 /chatseek 调用。
+  · 接入后 AI 不仅能搜文件、读正文与 OCR、看聊天记录，
+    还可以直接调用 chatseek_send_file 把微信 / QQ 的原始文件发给你
+    （图片会自动解密成 jpg），不再需要二次确认。
+  · 删除文件仍然需要先看计划、再确认；密钥与索引库不会发给 AI。
+
+十、内置 AI 助手（可选）
+  左侧「AI 助手」是软件自带的智能体，不需要安装或配置 MCP。
+  · 第一次进入时填写 Base URL、模型名和 API Key：
+      DeepSeek   https://api.deepseek.com        deepseek-chat
+      硅基流动   https://api.siliconflow.cn/v1   deepseek-ai/DeepSeek-V3
+      OpenAI     https://api.openai.com/v1       gpt-4o-mini
+      本机 Ollama http://127.0.0.1:11434/v1     qwen2.5:7b（Key 随便填）
+  · 保存后直接提问，例如「把上周那张座位表的原文件发我」。
+  · 它能搜附件、读正文与 OCR、看聊天记录、查重复文件、导出与清理；
+    要原文件时会直接在对话里生成文件卡片，可打开或定位。
+  · 内置了和 Trae / DSH 同一份 ChatSeek 技能说明与 20 个工具，
+    行为和外部配置 MCP + Skills 基本一致，只是不用自己配。
+  · API Key 只存本机，页面只显示掩码，可随时「清除 Key」。
+    工具读到的正文 / OCR / 聊天内容会发给你配置的模型服务商；
+    敏感内容建议使用本机 Ollama 等本地模型。
+  · 不想用内置 AI 完全没关系，不影响原有检索、导出、清理，
+    也仍然可以只在 Trae / DeepSeek Harness 里配置 MCP。

@@ -34,6 +34,9 @@ const state = {
   update: { stage: 'idle', percent: 0 },
   updateHidden: false,
   changelog: null,
+  agent: null,
+  agentTab: 'quick',
+  assistant: { loaded: false, busy: false, pending: false, messages: [], config: null },
   justUpdated: false,
   previousVersion: '',
 }
@@ -584,6 +587,7 @@ function setView(view, push = true) {
   if (view === 'overview') loadStats()
   if (view === 'dupes') loadDuplicates()
   if (view === 'chat' && !state.chatLoaded) loadChat()
+  if (view === 'assistant') initAssistant()
   if (view === 'settings') loadCleanup()
   if (view === 'settings') {
     renderSettings()
@@ -1487,6 +1491,520 @@ function closeChangelog() {
   if (modal) modal.hidden = true
 }
 
+/* ------------------------------------------------------------------ 内置 AI 助手 */
+const ASSISTANT_STORE = 'chatseek.assistant.v1'
+const ASSISTANT_PRESETS = {
+  deepseek: { base_url: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  siliconflow: { base_url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+  openai: { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  ollama: { base_url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+}
+
+function assistantLoadMessages() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ASSISTANT_STORE) || '[]')
+    if (!Array.isArray(raw)) return []
+    return raw
+      .filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string')
+      .slice(-30)
+      .map((item) => ({
+        role: item.role,
+        content: item.content,
+        error: Boolean(item.error),
+        trace: Array.isArray(item.trace) ? item.trace.slice(0, 12) : [],
+        files: Array.isArray(item.files) ? item.files.slice(0, 20) : [],
+      }))
+  } catch {
+    return []
+  }
+}
+
+function assistantSaveMessages() {
+  try {
+    const keep = state.assistant.messages.slice(-30)
+    localStorage.setItem(ASSISTANT_STORE, JSON.stringify(keep))
+  } catch {
+    /* 本地存储满了也不影响对话 */
+  }
+}
+
+function assistantFileCards(files) {
+  if (!files || !files.length) return ''
+  const cards = files
+    .map((item) => {
+      const thumb = item.preview_url
+        ? `<img src="${esc(item.preview_url)}" loading="lazy" alt="" />`
+        : `<div class="file-icon">${icon(ICONS[item.category] || 'i-doc')}</div>`
+      const actions = item.id
+        ? `<button type="button" data-assistant-open="${esc(item.id)}">打开</button><button type="button" data-assistant-reveal="${esc(item.id)}">定位</button>`
+        : `<button type="button" data-assistant-copy="${esc(item.path || '')}">复制路径</button>`
+      return `<div class="assistant-file">${thumb}<div class="file-main"><strong>${esc(item.name || '')}</strong><span>${esc(item.size_text || '')}${item.path ? ` · ${esc(item.path)}` : ''}</span></div><div class="file-actions">${actions}</div></div>`
+    })
+    .join('')
+  return `<div class="assistant-files">${cards}</div>`
+}
+
+function assistantBubble(message) {
+  const chips = (message.trace || [])
+    .map((item) => `<span class="${item.ok === false ? 'err' : ''}">${esc(item.name)} · ${esc(item.summary || '')}</span>`)
+    .join('')
+  return `<div class="assistant-msg ${message.role === 'user' ? 'user' : 'assistant'}">
+    <div class="assistant-avatar">${message.role === 'user' ? '你' : icon('i-spark')}</div>
+    <div class="assistant-bubble ${message.error ? 'error' : ''}">${esc(message.content)}${chips ? `<div class="assistant-trace">${chips}</div>` : ''}${assistantFileCards(message.files)}</div>
+  </div>`
+}
+
+function renderAssistant() {
+  const wrap = $('#assistantMsgs')
+  const empty = $('#assistantEmpty')
+  if (!wrap) return
+  const messages = state.assistant.messages || []
+  const pending = state.assistant.pending
+    ? `<div class="assistant-msg assistant"><div class="assistant-avatar">${icon('i-spark')}</div><div class="assistant-bubble pending">正在本机检索 <span class="assistant-dots"><i></i><i></i><i></i></span></div></div>`
+    : ''
+  if (empty) empty.hidden = Boolean(messages.length || pending)
+  wrap.innerHTML = messages.map(assistantBubble).join('') + pending
+  const chat = $('#assistantChat')
+  if (chat) {
+    requestAnimationFrame(() => {
+      chat.scrollTop = chat.scrollHeight
+    })
+  }
+}
+
+async function loadAssistantConfig() {
+  const data = await api('/api/agent/config')
+  if (!data || data.ok === false) return null
+  state.assistant.config = data
+  const base = $('#assistantBaseUrl')
+  const model = $('#assistantModel')
+  const key = $('#assistantApiKey')
+  if (base) base.value = data.base_url || ''
+  if (model) model.value = data.model || ''
+  if (key) key.value = ''
+  const hint = $('#assistantKeyHint')
+  if (hint) hint.textContent = data.has_key ? `已保存 Key：${data.key_masked}` : '还没有保存 API Key'
+  const sub = $('#assistantSub')
+  if (sub) sub.textContent = data.configured ? `内置 Agent · 当前模型 ${data.model}` : '内置 Agent，直接用本机索引；只需要配置你自己的模型'
+  const notice = $('#assistantNotice')
+  if (notice) {
+    notice.hidden = Boolean(data.configured)
+    notice.innerHTML = `${icon('i-alert')}<span>还没有配置模型。填好 Base URL、模型名和 API Key 后就能使用。不想用内置 AI 也没关系，左侧原有的检索、导出、清理功能不受影响。</span>`
+  }
+  if (!data.configured) assistantShowConfig(true)
+  return data
+}
+
+function assistantShowConfig(show) {
+  const panel = $('#assistantConfig')
+  if (!panel) return
+  panel.hidden = show === undefined ? !panel.hidden : !show
+  if (!panel.hidden) {
+    const base = $('#assistantBaseUrl')
+    if (base) base.focus()
+  }
+}
+
+async function saveAssistantConfig(showToast = true) {
+  const body = {
+    base_url: ($('#assistantBaseUrl') || {}).value || '',
+    model: ($('#assistantModel') || {}).value || '',
+    temperature: 0.3,
+    max_steps: 8,
+  }
+  const key = ($('#assistantApiKey') || {}).value || ''
+  if (key.trim()) body.api_key = key.trim()
+  if (!state.assistant.config || !state.assistant.config.has_key) {
+    if (!key.trim()) {
+      toast('请填写 API Key', 'error')
+      return null
+    }
+  }
+  const data = await api('/api/agent/config', { method: 'POST', body: JSON.stringify(body) })
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '保存失败', 'error')
+    return null
+  }
+  state.assistant.config = data
+  await loadAssistantConfig()
+  assistantShowConfig(false)
+  if (showToast) toast('模型配置已保存')
+  return data
+}
+
+async function testAssistantConfig() {
+  const btn = $('#assistantTestBtn')
+  const hint = $('#assistantKeyHint')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '测试中…'
+  }
+  if (hint) hint.textContent = '正在连接模型…'
+  try {
+    const body = {
+      base_url: ($('#assistantBaseUrl') || {}).value || '',
+      model: ($('#assistantModel') || {}).value || '',
+    }
+    const key = ($('#assistantApiKey') || {}).value || ''
+    if (key.trim()) body.api_key = key.trim()
+    const data = await api('/api/agent/test', { method: 'POST', body: JSON.stringify(body) })
+    if (!data || data.ok === false) {
+      if (hint) hint.textContent = (data && data.message) || '连接失败'
+      toast((data && data.message) || '连接失败', 'error')
+    } else {
+      if (hint) hint.textContent = `连接成功 · ${data.model} · ${data.latency_ms} ms`
+      toast(`连接成功（${data.latency_ms} ms）`)
+    }
+  } catch (error) {
+    if (hint) hint.textContent = error.message || '连接失败'
+  } finally {
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = '测试连接'
+    }
+  }
+}
+
+async function initAssistant() {
+  if (!state.assistant.loaded) {
+    state.assistant.messages = assistantLoadMessages()
+    state.assistant.loaded = true
+    renderAssistant()
+  }
+  if (!state.assistant.config) await loadAssistantConfig()
+}
+
+async function sendAssistant(presetText) {
+  if (state.assistant.busy) return
+  const input = $('#assistantInput')
+  const text = String(presetText !== undefined ? presetText : (input && input.value) || '').trim()
+  if (!text) return
+  if (!state.assistant.config || !state.assistant.config.configured) {
+    const saved = await saveAssistantConfig(false)
+    if (!saved) {
+      assistantShowConfig(true)
+      toast('先配置模型再使用 AI 助手', 'error')
+      return
+    }
+  }
+  if (input) {
+    input.value = ''
+    input.style.height = ''
+  }
+  state.assistant.messages.push({ role: 'user', content: text })
+  state.assistant.busy = true
+  state.assistant.pending = true
+  assistantSaveMessages()
+  renderAssistant()
+  const button = $('#assistantSend')
+  if (button) button.disabled = true
+
+  const history = state.assistant.messages
+    .filter((item) => item.role === 'user' || item.role === 'assistant')
+    .slice(-24)
+    .map((item) => ({ role: item.role, content: item.content }))
+
+  try {
+    const data = await api('/api/agent/chat', {
+      method: 'POST',
+      body: JSON.stringify({ messages: history }),
+    })
+    if (!data || data.ok === false) {
+      if (data && data.code === 'need_config') assistantShowConfig(true)
+      state.assistant.messages.push({
+        role: 'assistant',
+        content: (data && data.message) || '请求失败，请稍后重试',
+        error: true,
+      })
+    } else {
+      state.assistant.messages.push({
+        role: 'assistant',
+        content: data.message || '',
+        trace: Array.isArray(data.trace) ? data.trace : [],
+        files: Array.isArray(data.files) ? data.files : [],
+      })
+    }
+  } catch (error) {
+    state.assistant.messages.push({
+      role: 'assistant',
+      content: error.message || '网络请求失败，请检查模型配置或稍后重试',
+      error: true,
+    })
+  } finally {
+    state.assistant.busy = false
+    state.assistant.pending = false
+    assistantSaveMessages()
+    renderAssistant()
+    if (button) button.disabled = false
+    if (input) input.focus()
+  }
+}
+
+function clearAssistant() {
+  state.assistant.messages = []
+  state.assistant.pending = false
+  assistantSaveMessages()
+  renderAssistant()
+  toast('已开始新对话')
+}
+
+/* ------------------------------------------------------------------ 接入 Agent */
+function agentBadge(ok, okText = '已就绪', badText = '未就绪') {
+  return `<span class="agent-badge ${ok ? 'ok' : 'warn'}">${esc(ok ? okText : badText)}</span>`
+}
+
+function agentCode(id, code) {
+  return `<div class="code-wrap"><pre id="${id}">${esc(code)}</pre><button type="button" class="code-copy" data-copy="${id}">复制</button></div>`
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    try {
+      const area = document.createElement('textarea')
+      area.value = text
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.appendChild(area)
+      area.select()
+      const ok = document.execCommand('copy')
+      area.remove()
+      return ok
+    } catch {
+      return false
+    }
+  }
+}
+
+function skillStatusLine(skills) {
+  if (!skills || !skills.length) return '未检测到技能目录'
+  return skills
+    .map((item) => `${item.name}：${item.installed ? `v${item.version || '已装'}` : '未安装'}`)
+    .join(' · ')
+}
+
+function renderAgentQuick(data) {
+  const mcp = data.mcp || {}
+  const clients = data.clients || []
+  const clientRows = clients.length
+    ? clients
+        .map(
+          (item) => `<tr><td>${esc(item.name)}</td><td>${agentBadge(item.registered, '已注册', '未注册')}</td><td><code>${esc(item.config)}</code></td></tr>`,
+        )
+        .join('')
+    : '<tr><td colspan="3">没有检测到 Trae / DSH 的配置文件</td></tr>'
+  return `
+    <div class="agent-hero">
+      <div class="agent-hero-icon">${icon('i-plug')}</div>
+      <div>
+        <strong>一次接入，之后直接用自然语言或 /chatseek</strong>
+        <p>MCP 服务只在本机跑，检索、解密、原文件都在 127.0.0.1 内完成。接入后 AI 可以搜附件、读正文与 OCR、看聊天记录，也能把微信 / QQ 的原始文件直接发给你。</p>
+      </div>
+    </div>
+    <div class="agent-grid">
+      <div class="agent-meta"><span>MCP 服务</span><strong>v${esc(mcp.version || '—')} ${agentBadge(Boolean(mcp.ready))}</strong></div>
+      <div class="agent-meta"><span>Python</span><strong>${esc(mcp.python || '未找到 python.exe')}</strong></div>
+      <div class="agent-meta"><span>技能</span><strong>${esc(skillStatusLine(data.skills))}</strong></div>
+      <div class="agent-meta"><span>发件箱</span><strong>${esc(data.outbox || '—')}</strong></div>
+    </div>
+    <h3 class="agent-h3">三步完成</h3>
+    <ol class="agent-steps">
+      <li>点下方 <strong>同步 MCP 与技能</strong>：把 <code>chatseek_mcp.py</code> 放到 <code>${esc(mcp.path || '%LOCALAPPDATA%\\ChatSeek\\mcp\\chatseek_mcp.py')}</code>，并把新版 <code>SKILL.md</code> 同步到已安装的技能目录。</li>
+      <li>完全退出并重启 Trae / DeepSeek Harness，让 MCP 与技能重新加载。</li>
+      <li>在对话框输入 <code>/chatseek 帮我查最近 30 天的图片</code>，或直接说“把上周的报价单原文件发我”。</li>
+    </ol>
+    <table class="agent-table">
+      <thead><tr><th>已检测客户端</th><th>MCP</th><th>配置文件</th></tr></thead>
+      <tbody>${clientRows}</tbody>
+    </table>
+    <div class="agent-note info">${icon('i-check')}<span>原始文件不再受限制：AI 需要时可以调用 <code>chatseek_send_file</code>，拿到本地路径后直接作为聊天附件发给你，不需要二次确认。删除文件仍保留“计划 → 确认 → 执行”流程。</span></div>
+    <div class="agent-note">${icon('i-spark')}<span>不想配置 MCP？左侧「AI 助手」是内置 Agent，能力与这里一致，只要填自己的模型 Base URL、模型名和 API Key 就能用。</span></div>
+  `
+}
+
+function renderAgentTrae(data) {
+  const mcp = data.mcp || {}
+  const trae = (data.skills || []).find((item) => item.name === 'Trae CN')
+  return `
+    <h3 class="agent-h3">Trae / Trae CN</h3>
+    <ol class="agent-steps">
+      <li>先点底部 <strong>同步 MCP 与技能</strong>；本机会把技能写到 <code>${esc((trae && trae.root) || '~/.trae-cn/skills')}\\chatseek</code>。</li>
+      <li>打开 Trae CN 的 MCP 设置，新增名为 <code>chatseek</code> 的 stdio 服务；或把下面 JSON 合并进 <code>%APPDATA%\\Trae CN\\User\\mcp.json</code>。</li>
+      <li>完全退出 Trae 再启动。技能面板里出现 <strong>chatseek</strong> 即接入成功；支持斜杠时直接输入 <code>/chatseek ...</code>。</li>
+    </ol>
+    ${agentCode('agent-trae-code', (data.snippets || {}).trae_json || '')}
+    <div class="agent-note">${icon('i-alert')}<span><code>command</code> 必须是真正的 <code>python.exe</code>，不能写 <code>py.exe</code>，否则 Trae 拉起 MCP 子进程会失败。</span></div>
+    <h3 class="agent-h3">技能更新</h3>
+    <p>技能目录是 <code>${esc((trae && trae.path) || '~/.trae-cn/skills/chatseek/SKILL.md')}</code>，当前状态：${agentBadge(Boolean(trae && trae.installed), `已同步 v${(trae && trae.version) || '—'}`, '未同步')}。以后点一次「同步 MCP 与技能」即可覆盖为最新版，斜杠用的就是更新后的技能。</p>
+  `
+}
+
+function renderAgentDsh(data) {
+  const mcp = data.mcp || {}
+  const dsh = (data.skills || []).find((item) => item.name === 'DeepSeek Harness')
+  return `
+    <h3 class="agent-h3">DeepSeek Harness（DSH）</h3>
+    <ol class="agent-steps">
+      <li>点底部 <strong>同步 MCP 与技能</strong>：会更新 <code>~/.dsh/skills/chatseek/SKILL.md</code>，并尝试改写已存在的 <code>cordis.patch.yml</code> 中 <code>chatseek</code> 配置块。</li>
+      <li>如果同步结果显示“未找到 chatseek 配置块”，把下面 YAML 合并到 <code>~/.dsh/profiles/&lt;profile&gt;/cordis.patch.yml</code>。</li>
+      <li>重启 DSH（或等热加载）。技能中心出现 <code>chatseek</code> 后，输入 <code>/chatseek 帮我找上个月的合同</code>。</li>
+    </ol>
+    ${agentCode('agent-dsh-code', (data.snippets || {}).dsh_yaml || '')}
+    <div class="agent-note">${icon('i-alert')}<span><code>servers</code> 是整表替换：文件里已经有别的 MCP server 时，必须把它们和 <code>chatseek</code> 写在同一个 <code>servers</code> 映射里，不要新增第二个 <code>mcp-manager</code>。</span></div>
+    <p>当前技能：<code>${esc((dsh && dsh.path) || '~/.dsh/skills/chatseek/SKILL.md')}</code> ${agentBadge(Boolean(dsh && dsh.installed), `v${(dsh && dsh.version) || '—'}`, '未同步')}</p>
+    <p>MCP 服务文件：<code>${esc(mcp.path || '')}</code>，版本 <strong>v${esc(mcp.version || '—')}</strong>。</p>
+  `
+}
+
+function renderAgentOther(data) {
+  return `
+    <h3 class="agent-h3">任何支持 MCP 的客户端</h3>
+    <p>Claude Desktop、Cursor、Windsurf、Cherry Studio 等都使用同一份 <code>mcpServers</code> 配置：</p>
+    ${agentCode('agent-generic-code', (data.snippets || {}).generic_json || '')}
+    <h3 class="agent-h3">不支持 MCP 时用 CLI</h3>
+    <p>每次调用返回 JSON，模型直接读 stdout 即可；适合脚本、批处理或自定义 Agent。</p>
+    ${agentCode('agent-cli-code', (data.snippets || {}).cli || '')}
+    <div class="agent-note info">${icon('i-check')}<span>CLI 与 MCP 共用同一份后端索引和隐私配置。只要本机开着 ChatSeek（或允许 MCP 自动拉起后端），命令就能直接执行。</span></div>
+    <h3 class="agent-h3">手动注册脚本</h3>
+    <p>仓库里的 <code>integration\\register.ps1</code> 可自动探测 Claude / Cursor / Trae / Trae CN / Windsurf，写前自动备份，只合并 <code>chatseek</code> 一项。</p>
+    ${agentCode('agent-register-code', 'powershell -ExecutionPolicy Bypass -File "' + (data.project_root || '<项目目录>') + '\\integration\\register.ps1"')}
+  `
+}
+
+function renderAgentUsage(data) {
+  const tools = data.tools || []
+  const rows = tools
+    .map((item) => `<tr><td>${esc(item.name)}</td><td>${esc(item.description)}</td></tr>`)
+    .join('')
+  return `
+    <h3 class="agent-h3">能力边界</h3>
+    <table class="agent-table">
+      <tbody>
+        <tr><td>原文件直发</td><td>允许。用户要原图 / 原文件时，AI 直接调用 <code>chatseek_send_file</code>，把本地路径作为聊天附件发送，不再要求二次确认。</td></tr>
+        <tr><td>内容读取</td><td>默认 content 模式，可直接读正文、OCR、聊天消息；用户要求只看文件名时才切 metadata。</td></tr>
+        <tr><td>删除</td><td>仍然先出计划、再确认令牌、最后执行，避免误删。</td></tr>
+        <tr><td>密钥 / 索引库</td><td>不返回给模型；密钥提取默认关闭，需要用户在本机操作。</td></tr>
+      </tbody>
+    </table>
+    <h3 class="agent-h3">典型问法</h3>
+    <ul class="agent-steps">
+      <li>“最近 30 天收到的图片有哪些？” → <code>chatseek_recent_media</code></li>
+      <li>“把那张座位表的原文件发我” → <code>chatseek_search</code> 找到 id → <code>chatseek_send_file</code></li>
+      <li>“这份 PDF 正文写了什么？” → <code>chatseek_read_text</code></li>
+      <li>“微信里有多少重复文件，能省多少？” → <code>chatseek_cleanup_plan</code> → 用户确认 → <code>chatseek_cleanup_apply</code></li>
+      <li>“我和谁聊过报价的事？” → <code>chatseek_chat(action="sessions")</code> → <code>messages</code></li>
+    </ul>
+    <h3 class="agent-h3">全部工具（${tools.length} 个）</h3>
+    <table class="agent-table">
+      <thead><tr><th>工具</th><th>用途</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="2">工具列表读取失败，请检查 MCP 文件是否完整。</td></tr>'}</tbody>
+    </table>
+  `
+}
+
+function renderAgent(tab = state.agentTab) {
+  const data = state.agent
+  if (!data) return
+  state.agentTab = tab
+  $$('#agentTabs button').forEach((btn) => btn.classList.toggle('active', btn.dataset.agentTab === tab))
+  const body = $('#agentBody')
+  if (!body) return
+  if (tab === 'trae') body.innerHTML = renderAgentTrae(data)
+  else if (tab === 'dsh') body.innerHTML = renderAgentDsh(data)
+  else if (tab === 'other') body.innerHTML = renderAgentOther(data)
+  else if (tab === 'usage') body.innerHTML = renderAgentUsage(data)
+  else body.innerHTML = renderAgentQuick(data)
+  body.scrollTop = 0
+}
+
+async function loadAgentIntegration() {
+  const data = await api('/api/agent-integration')
+  if (!data || data.ok === false) {
+    const status = $('#agentStatus')
+    if (status) {
+      status.className = 'agent-status err'
+      status.textContent = (data && data.message) || '读取接入信息失败'
+    }
+    return null
+  }
+  state.agent = data
+  const status = $('#agentStatus')
+  if (status) {
+    const mcp = data.mcp || {}
+    status.className = 'agent-status ok'
+    status.textContent = `MCP v${mcp.version || '—'} · ${mcp.ready ? '已就绪' : '未就绪'} · 技能 ${(data.skills || []).filter((item) => item.installed).length} 个已同步`
+  }
+  return data
+}
+
+async function openAgent() {
+  const modal = $('#agentModal')
+  if (!modal) return
+  modal.hidden = false
+  if (!state.agent) {
+    const data = await loadAgentIntegration()
+    if (!data) return
+  }
+  renderAgent(state.agentTab)
+}
+
+function closeAgent() {
+  const modal = $('#agentModal')
+  if (modal) modal.hidden = true
+}
+
+async function syncAgent() {
+  const btn = $('#agentSyncBtn')
+  const status = $('#agentStatus')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '正在同步…'
+  }
+  if (status) {
+    status.className = 'agent-status'
+    status.textContent = '正在同步 MCP、技能与客户端配置…'
+  }
+  try {
+    const data = await api('/api/agent/sync', {
+      method: 'POST',
+      body: JSON.stringify({ targets: ['mcp', 'skills', 'trae', 'dsh'] }),
+    })
+    if (!data || data.ok === false) {
+      throw new Error((data && data.message) || '同步失败')
+    }
+    const results = data.results || {}
+    const parts = []
+    if (results.mcp) parts.push(results.mcp.ok ? `MCP v${results.mcp.version || ''} 已同步` : `MCP 失败：${results.mcp.message || ''}`)
+    if (results.skills) {
+      const roots = results.skills.roots || []
+      parts.push(results.skills.ok ? `技能已同步 ${roots.length} 个目录` : `技能失败：${(roots.find((item) => !item.ok) || {}).message || ''}`)
+    }
+    if (results.trae) parts.push((results.trae.configs || []).length ? 'Trae 配置已更新' : '未检测到 Trae，已跳过')
+    if (results.dsh) parts.push((results.dsh.configs || []).length ? 'DSH 配置已更新' : '未检测到 DSH，已跳过')
+    if (status) {
+      status.className = 'agent-status ok'
+      status.textContent = `${parts.join('；')}。${data.hint || ''}`
+    }
+    if (data.integration) state.agent = data.integration
+    else await loadAgentIntegration()
+    renderAgent(state.agentTab)
+    toast('已同步到本机，重启 Trae / DSH 后生效')
+  } catch (error) {
+    if (status) {
+      status.className = 'agent-status err'
+      status.textContent = error.message || '同步失败'
+    }
+    toast(error.message || '同步失败', 'error')
+  } finally {
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = '同步 MCP 与技能'
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ 初始化 */
 function bindEvents() {
   $$('.nav-item').forEach((node) => {
@@ -1511,6 +2029,91 @@ function bindEvents() {
   $('#changelogBtn2').addEventListener('click', () => openChangelog())
   $('#closeChangelog').addEventListener('click', closeChangelog)
   $$('[data-close-changelog]').forEach((node) => node.addEventListener('click', closeChangelog))
+
+  $('#agentBtn').addEventListener('click', openAgent)
+  $('#closeAgent').addEventListener('click', closeAgent)
+  $$('[data-close-agent]').forEach((node) => node.addEventListener('click', closeAgent))
+  $$('#agentTabs button').forEach((btn) => {
+    btn.addEventListener('click', () => renderAgent(btn.dataset.agentTab))
+  })
+  $('#agentSyncBtn').addEventListener('click', syncAgent)
+  $('#agentOpenOutbox').addEventListener('click', async () => {
+    const path = (state.agent && state.agent.outbox) || ''
+    if (!path) return
+    if (window.wxs && window.wxs.openPath) {
+      const result = await window.wxs.openPath(path)
+      if (result && result.ok === false) toast(result.message || '打开发件箱失败', 'error')
+    } else {
+      const ok = await copyText(path)
+      toast(ok ? '发件箱路径已复制' : '无法打开发件箱', ok ? 'ok' : 'error')
+    }
+  })
+  document.addEventListener('click', async (event) => {
+    const btn = event.target.closest('.code-copy')
+    if (!btn) return
+    const node = document.getElementById(btn.dataset.copy)
+    if (!node) return
+    const ok = await copyText(node.textContent)
+    const previous = btn.textContent
+    btn.textContent = ok ? '已复制' : '复制失败'
+    setTimeout(() => {
+      btn.textContent = previous
+    }, 1400)
+  })
+
+  // 内置 AI 助手
+  $('#assistantConfigBtn').addEventListener('click', () => assistantShowConfig())
+  $('#assistantClearBtn').addEventListener('click', clearAssistant)
+  $('#assistantSaveBtn').addEventListener('click', () => saveAssistantConfig(true))
+  $('#assistantTestBtn').addEventListener('click', testAssistantConfig)
+  $('#assistantClearKey').addEventListener('click', async () => {
+    const data = await api('/api/agent/config', {
+      method: 'POST',
+      body: JSON.stringify({ clear_key: true }),
+    })
+    if (data && data.ok !== false) {
+      state.assistant.config = data
+      await loadAssistantConfig()
+      toast('已清除本机保存的 API Key')
+    } else {
+      toast((data && data.message) || '清除失败', 'error')
+    }
+  })
+  $('#assistantSend').addEventListener('click', () => sendAssistant())
+  $('#assistantInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      sendAssistant()
+    }
+  })
+  $('#assistantInput').addEventListener('input', (event) => {
+    const node = event.target
+    node.style.height = 'auto'
+    node.style.height = `${Math.min(140, node.scrollHeight)}px`
+  })
+  $$('#assistantPresets button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = ASSISTANT_PRESETS[btn.dataset.preset]
+      if (!preset) return
+      $('#assistantBaseUrl').value = preset.base_url
+      $('#assistantModel').value = preset.model
+      $('#assistantApiKey').focus()
+    })
+  })
+  $$('.assistant-suggestions button').forEach((btn) => {
+    btn.addEventListener('click', () => sendAssistant(btn.dataset.suggest || btn.textContent))
+  })
+  document.addEventListener('click', async (event) => {
+    const openBtn = event.target.closest('[data-assistant-open]')
+    if (openBtn) return openFile(Number(openBtn.dataset.assistantOpen))
+    const revealBtn = event.target.closest('[data-assistant-reveal]')
+    if (revealBtn) return revealFile(Number(revealBtn.dataset.assistantReveal))
+    const copyBtn = event.target.closest('[data-assistant-copy]')
+    if (copyBtn) {
+      const ok = await copyText(copyBtn.dataset.assistantCopy || '')
+      toast(ok ? '路径已复制' : '复制失败', ok ? 'ok' : 'error')
+    }
+  })
   $('#updateHide').addEventListener('click', () => {
     state.updateHidden = true
     const box = $('#updateFloat')
@@ -1546,7 +2149,8 @@ function bindEvents() {
       input.select()
     }
     if (event.key === 'Escape') {
-      if (!$('#changelogModal').hidden) closeChangelog()
+      if (!$('#agentModal').hidden) closeAgent()
+      else if (!$('#changelogModal').hidden) closeChangelog()
       else if (!$('#detailPanel').hidden) closeDetail()
     }
   })
@@ -1838,10 +2442,11 @@ async function boot() {
     $('#clearSearch').hidden = false
   }
   const hash = (location.hash || '').replace('#/', '')
-  const initialView = initialQuery ? 'search' : ['overview', 'search', 'dupes', 'settings'].includes(hash) ? hash : 'overview'
+  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'settings'].includes(hash) ? hash : 'overview'
   setView(initialView, false)
   const initialId = Number(params.get('id') || 0)
   if (initialId) await openDetail(initialId)
+  if (params.get('agent') === '1') await openAgent()
   await pollProgress(true)
   setInterval(() => pollProgress(false), 1500)
   setInterval(pollEnrich, 2500)

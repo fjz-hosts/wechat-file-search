@@ -2,7 +2,9 @@
 from PyInstaller.utils.hooks import collect_submodules
 
 datas = [("app/static", "app/static"), ("app/changelog.json", "app"),
-         ("app/tools/qqkey", "app/tools/qqkey")]
+         ("app/tools/qqkey", "app/tools/qqkey"),
+         ("integration/chatseek_mcp.py", "integration"),
+         ("integration/skill/chatseek", "integration/skill/chatseek")]
 binaries = []
 hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
                  "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client",

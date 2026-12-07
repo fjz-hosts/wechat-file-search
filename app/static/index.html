@@ -31,6 +31,9 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v11"/><path d="m7.5 10 4.5 4.5L16.5 10"/><path d="M4.5 19.5h15"/></symbol>
   <symbol id="i-layer" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3.5 12.5 8.5 4.5 8.5-4.5"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2 5.4L19.5 10 14 12l-2 5.4L10 12 4.5 10 10 8.4z"/><path d="m18.5 15.5.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 11.5 20 4l-7.5 16-2.2-6.3z"/><path d="M10.3 13.7 20 4"/></symbol>
 </svg>
 
 <div class="app">
@@ -54,6 +57,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <a class="nav-item" data-view="overview" href="#/overview"><svg><use href="#i-home"/></svg>概览</a>
       <a class="nav-item" data-view="search" href="#/search"><svg><use href="#i-search"/></svg>文件检索</a>
       <a class="nav-item" data-view="chat" href="#/chat"><svg><use href="#i-search"/></svg>聊天记录</a>
+      <a class="nav-item" data-view="assistant" href="#/assistant"><svg><use href="#i-spark"/></svg>AI 助手</a>
       <a class="nav-item" data-view="dupes" href="#/dupes"><svg><use href="#i-layer"/></svg>重复文件<span class="nav-badge" id="dupeBadge" hidden>0</span></a>
       <a class="nav-item" data-view="settings" href="#/settings"><svg><use href="#i-settings"/></svg>设置</a>
     </nav>
@@ -86,6 +90,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <div class="scan-chip" id="scanChip" hidden>
           <span class="spinner"></span><span id="scanChipText">正在索引…</span>
         </div>
+        <button class="btn ghost" id="agentBtn"><svg><use href="#i-plug"/></svg>接入 Agent</button>
         <button class="btn primary" id="scanBtn"><svg><use href="#i-scan"/></svg>扫描索引</button>
       </div>
     </header>
@@ -237,6 +242,67 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <div class="chat-head" id="chatHead">选择左侧会话查看消息</div>
           <div class="chat-msgs" id="chatMsgs"></div>
         </div>
+      </div>
+    </section>
+
+    <!-- 内置 AI 助手 -->
+    <section class="view" id="view-assistant">
+      <div class="view-head compact assistant-head">
+        <div>
+          <h1>AI 助手</h1>
+          <p class="sub" id="assistantSub">内置 Agent，直接用本机索引；只需要配置你自己的模型</p>
+        </div>
+        <div class="inline-actions">
+          <button class="btn ghost sm" id="assistantConfigBtn">模型设置</button>
+          <button class="btn ghost sm" id="assistantClearBtn">新对话</button>
+        </div>
+      </div>
+
+      <div class="assistant-config" id="assistantConfig" hidden>
+        <div class="assistant-config-head">
+          <strong>模型设置</strong>
+          <span>支持任意 OpenAI 兼容接口；配置只存本机</span>
+        </div>
+        <div class="assistant-presets" id="assistantPresets">
+          <button type="button" data-preset="deepseek">DeepSeek</button>
+          <button type="button" data-preset="siliconflow">硅基流动</button>
+          <button type="button" data-preset="openai">OpenAI</button>
+          <button type="button" data-preset="ollama">本机 Ollama</button>
+        </div>
+        <div class="assistant-form">
+          <label>Base URL<input id="assistantBaseUrl" spellcheck="false" placeholder="https://api.deepseek.com" /></label>
+          <label>模型<input id="assistantModel" spellcheck="false" placeholder="deepseek-chat" /></label>
+          <label>API Key<input id="assistantApiKey" type="password" spellcheck="false" placeholder="sk-…（留空表示不修改）" /></label>
+        </div>
+        <div class="assistant-config-actions">
+          <span class="muted" id="assistantKeyHint">—</span>
+          <button class="link-btn" id="assistantClearKey" type="button">清除 Key</button>
+          <button class="btn ghost sm" id="assistantTestBtn">测试连接</button>
+          <button class="btn primary sm" id="assistantSaveBtn">保存配置</button>
+        </div>
+        <p class="assistant-config-note">工具返回的正文、OCR、聊天内容会随问题一起发给你配置的模型服务商；敏感内容建议使用本机 Ollama 等本地模型。</p>
+      </div>
+
+      <div class="assistant-notice" id="assistantNotice" hidden></div>
+
+      <div class="assistant-chat" id="assistantChat">
+        <div class="assistant-empty" id="assistantEmpty">
+          <div class="assistant-empty-icon"><svg><use href="#i-spark"/></svg></div>
+          <strong>直接用一句话找文件</strong>
+          <p>不用配置 MCP，内置助手已经接好本机微信 / QQ 索引，也能把原文件直接发给你。</p>
+          <div class="assistant-suggestions">
+            <button type="button" data-suggest="最近 30 天我收到哪些图片？">最近 30 天的图片</button>
+            <button type="button" data-suggest="上个月有没有人发过报价单？">找上个月的报价单</button>
+            <button type="button" data-suggest="把最近一张图片的原图发我">发我最近一张原图</button>
+            <button type="button" data-suggest="微信里有多少重复文件，能省多少空间？">查重复文件</button>
+          </div>
+        </div>
+        <div class="assistant-msgs" id="assistantMsgs"></div>
+      </div>
+
+      <div class="assistant-compose">
+        <textarea id="assistantInput" rows="1" placeholder="例如：把上周那张座位表的原文件发我"></textarea>
+        <button class="btn primary" id="assistantSend"><svg><use href="#i-send"/></svg>发送</button>
       </div>
     </section>
 
@@ -558,6 +624,36 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <p id="updateSub">后台进行，可以继续使用</p>
   </div>
   <button class="icon-btn" id="updateHide" aria-label="收起"><svg><use href="#i-close"/></svg></button>
+</div>
+
+<div class="modal agent-modal" id="agentModal" hidden>
+  <div class="modal-backdrop" data-close-agent></div>
+  <div class="modal-card agent-card" role="dialog" aria-modal="true" aria-labelledby="agentTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="agentTitle">接入 Agent</h2>
+        <p>把 ChatSeek 的本地检索与原文件直发能力接进 Trae、DeepSeek Harness 或任何支持 MCP 的 AI</p>
+      </div>
+      <button class="icon-btn" id="closeAgent" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="agent-tabs" id="agentTabs">
+      <button type="button" class="active" data-agent-tab="quick">快速接入</button>
+      <button type="button" data-agent-tab="trae">Trae</button>
+      <button type="button" data-agent-tab="dsh">DeepSeek Harness</button>
+      <button type="button" data-agent-tab="other">其他客户端</button>
+      <button type="button" data-agent-tab="usage">用法与工具</button>
+    </div>
+    <div class="agent-body" id="agentBody">
+      <p class="agent-loading">正在读取本机接入状态…</p>
+    </div>
+    <div class="agent-foot">
+      <span class="agent-status" id="agentStatus">—</span>
+      <div class="agent-foot-actions">
+        <button class="btn ghost sm" id="agentOpenOutbox">打开发件箱</button>
+        <button class="btn primary sm" id="agentSyncBtn">同步 MCP 与技能</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="modal" id="changelogModal" hidden>

@@ -3,10 +3,11 @@
     "chatseek": {
       "command": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
       "args": [
-        "F:\\Desktop\\微信附件与聊天记录本地检索工具\\integration\\chatseek_mcp.py"
+        "C:\\Users\\Administrator\\AppData\\Local\\ChatSeek\\mcp\\chatseek_mcp.py"
       ],
       "env": {
-        "CHATSEEK_MCP_PRIVACY": "content"
+        "CHATSEEK_MCP_PRIVACY": "content",
+        "CHATSEEK_PROJECT": "F:\\Desktop\\微信附件与聊天记录本地检索工具"
       }
     }
   }

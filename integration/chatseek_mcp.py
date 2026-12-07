@@ -10,7 +10,9 @@
 2. 除“安装 / 更新”工具外不访问任何外网，安装工具只下载、不上传；
 3. 默认 privacy=content：直接返回文件名、时间、大小、路径、正文、OCR 与聊天内容；
    metadata 模式可切回只返回元数据。
-4. 删除类操作一律“先出计划 → 确认令牌 → 再执行”，不会静默删除。
+4. 原始文件可以直接交付：chatseek_send_file 会把图片解密、其他文件按原名复制到
+   发件箱，返回可直接作为聊天附件的本地路径，不需要二次确认。
+5. 删除类操作一律“先出计划 → 确认令牌 → 再执行”，不会静默删除。
 
 用法：
     python chatseek_mcp.py                 # MCP stdio server
@@ -27,9 +29,11 @@ import atexit
 import base64
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -39,7 +43,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 SERVER_NAME = "chatseek"
 APP_NAME = "ChatSeek"
 REPO = "fjz-hosts/wechat-file-search"
@@ -425,6 +429,7 @@ DEFAULT_CONFIG = {
     "allow_content_switch": True,
     "allow_cleanup": True,
     "allow_export": True,
+    "allow_send_file": True,
     "allow_install": True,
     "allow_key_extract": False,
     "expose_paths": True,
@@ -643,6 +648,37 @@ def _fmt_size(size: int) -> str:
     return f"{int(size)} B"
 
 
+_BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _safe_filename(name: str, fallback: str) -> str:
+    """把微信哈希名 / 显示名变成 Windows 可用的文件名。"""
+    cleaned = _BAD_FILENAME.sub("_", str(name or "")).strip().strip(".")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if not cleaned:
+        cleaned = fallback
+    if len(cleaned) > 120:
+        stem, suffix = os.path.splitext(cleaned)
+        cleaned = stem[: max(1, 120 - len(suffix))] + suffix
+    return cleaned
+
+
+def _unique_target(folder: Path, name: str) -> Path:
+    candidate = folder / name
+    if not candidate.exists():
+        return candidate
+    stem, suffix = candidate.stem, candidate.suffix
+    for index in range(1, 1000):
+        candidate = folder / f"{stem}({index}){suffix}"
+        if not candidate.exists():
+            return candidate
+    return folder / f"{stem}-{int(time.time())}{suffix}"
+
+
+def default_outbox() -> Path:
+    return Path(resolve_home(dev_root())) / "outbox"
+
+
 class Tools:
     def __init__(self) -> None:
         self.backend = Backend()
@@ -669,9 +705,11 @@ class Tools:
                 "allow_content_switch": cfg["allow_content_switch"],
                 "allow_cleanup": cfg["allow_cleanup"],
                 "allow_export": cfg["allow_export"],
+                "allow_send_file": cfg.get("allow_send_file", True),
                 "allow_install": cfg["allow_install"],
                 "allow_key_extract": cfg["allow_key_extract"],
                 "expose_paths": cfg["expose_paths"],
+                "outbox": str(default_outbox()),
                 "config_file": str(config_path()),
             },
             "backend": {"url": self.backend.base or "", "attached": self.backend.attached},
@@ -1027,7 +1065,117 @@ class Tools:
         audit("cleanup_apply", {"kind": kind, "deleted": result.get("deleted"), "freed": result.get("freed")})
         return result
 
-    # -- 导出与预览
+    # -- 原文件交付 / 导出 / 预览
+    def _raw_bytes(self, file_id: int) -> bytes | None:
+        """优先用 /api/file/raw（图片自动解密），旧后端退回 /api/media/orig。"""
+        for endpoint in ("/api/file/raw", "/api/media/orig"):
+            url = f"{self.backend.base}{endpoint}?id={file_id}"
+            try:
+                with _opener().open(url, timeout=180) as response:
+                    return response.read()
+            except urllib.error.HTTPError:
+                continue
+            except Exception:
+                return None
+        return None
+
+    def _target_inside_roots(self, target_path: Path) -> bool:
+        try:
+            roots = self.backend.request("/api/roots", timeout=30)
+        except Exception:
+            return False
+        for root in roots.get("roots") or []:
+            try:
+                target_path.resolve().relative_to(Path(root["path"]).resolve())
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _deliver_one(self, item: dict, folder: Path) -> dict:
+        """把单个原始文件落到 folder，图片会先解密成 jpg。"""
+        file_id = int(item["id"])
+        category = item.get("category") or ""
+        if category == "图片":
+            stamp = time.strftime("%Y%m%d-%H%M", time.localtime(float(item.get("mtime") or time.time())))
+            destination = _unique_target(folder, f"图片_{stamp}_{file_id}.jpg")
+            data = self._raw_bytes(file_id)
+            if not data:
+                raise RuntimeError(
+                    "微信图片解密失败：先在 ChatSeek 界面提取一次图片密钥，"
+                    "或调用 chatseek_enrich(try_key=true)"
+                )
+            destination.write_bytes(data)
+        else:
+            name = _safe_filename(item.get("name") or item.get("display_name"), f"file-{file_id}")
+            destination = _unique_target(folder, name)
+            source = Path(str(item.get("path") or ""))
+            if source.is_file():
+                shutil.copy2(source, destination)
+            else:
+                data = self._raw_bytes(file_id)
+                if not data:
+                    raise RuntimeError("读取原文件失败：文件可能已被移动或删除")
+                destination.write_bytes(data)
+        size = destination.stat().st_size
+        return {
+            "id": file_id,
+            "name": destination.name,
+            "path": str(destination),
+            "bytes": size,
+            "size_text": _fmt_size(size),
+            "category": category,
+            "mtime_text": item.get("mtime_text") or "",
+            "url": f"{self.backend.base}/api/file/raw?id={file_id}",
+            "file_url": destination.as_uri(),
+        }
+
+    def send_file(self, args: dict) -> dict:
+        """把原始文件准备好，返回可直接作为聊天附件的绝对路径与下载链接。"""
+        self.backend.ensure()
+        cfg = self.cfg
+        if not cfg.get("allow_send_file", True):
+            return {"ok": False, "message": "配置禁用了原文件直发（allow_send_file=false）。"}
+        raw_ids = args.get("ids") or ([args.get("id")] if args.get("id") else [])
+        ids: list[int] = []
+        for value in raw_ids:
+            try:
+                ids.append(int(value))
+            except Exception:
+                continue
+        ids = ids[:20]
+        if not ids:
+            return {"ok": False, "message": "需要至少一个文件 id。"}
+        target = str(args.get("target") or "").strip()
+        folder = Path(target).expanduser() if target else default_outbox()
+        if not folder.is_absolute():
+            return {"ok": False, "message": "target 必须是绝对路径；不传则使用默认发件箱。"}
+        if self._target_inside_roots(folder):
+            return {"ok": False, "message": "发件目录不能放在微信 / QQ 原始数据目录里，请换一个位置。"}
+        folder.mkdir(parents=True, exist_ok=True)
+        items, failed = [], []
+        for file_id in ids:
+            detail = self.backend.request("/api/file", params={"id": file_id}, timeout=45)
+            if not detail.get("ok"):
+                failed.append({"id": file_id, "message": detail.get("message") or "文件不存在"})
+                continue
+            try:
+                items.append(self._deliver_one(detail, folder))
+            except Exception as exc:
+                failed.append({"id": file_id, "message": str(exc)})
+        audit("send_file", {"count": len(items), "failed": len(failed)})
+        return {
+            "ok": bool(items),
+            "count": len(items),
+            "target": str(folder),
+            "items": items,
+            "failed": failed,
+            "message": (
+                f"已准备好 {len(items)} 个原始文件。items[].path 可以直接作为聊天附件发给用户；"
+                "items[].url 可在本机浏览器打开或下载。"
+            ) if items else "没有可发送的文件。",
+        }
+
     def export(self, args: dict) -> dict:
         self.backend.ensure()
         cfg = self.cfg
@@ -1037,26 +1185,36 @@ class Tools:
         target = str(args.get("target") or "").strip()
         if not ids or not target:
             return {"ok": False, "message": "需要 ids 与非空 target 目录。"}
-        target_path = Path(target)
+        target_path = Path(target).expanduser()
         if not target_path.is_absolute():
             return {"ok": False, "message": "target 必须是绝对路径。"}
-        roots = self.backend.request("/api/roots", timeout=30)
-        for root in roots.get("roots") or []:
-            try:
-                target_path.resolve().relative_to(Path(root["path"]).resolve())
-                return {"ok": False, "message": "导出目录不能放在微信 / QQ 原始数据目录里，请换一个位置。"}
-            except Exception:
+        if self._target_inside_roots(target_path):
+            return {"ok": False, "message": "导出目录不能放在微信 / QQ 原始数据目录里，请换一个位置。"}
+        target_path.mkdir(parents=True, exist_ok=True)
+        items, failed = [], []
+        for file_id in ids:
+            detail = self.backend.request("/api/file", params={"id": file_id}, timeout=45)
+            if not detail.get("ok"):
+                failed.append(f"#{file_id}")
                 continue
-        result = self.backend.request(
-            "/api/export",
-            body={"ids": ids, "target": str(target_path)},
-            timeout=600,
-        )
-        audit("export", {"count": len(ids), "copied": result.get("copied")})
+            try:
+                items.append(self._deliver_one(detail, target_path))
+            except Exception:
+                failed.append(detail.get("name") or f"#{file_id}")
+        result = {
+            "ok": bool(items),
+            "copied": len(items),
+            "failed": failed,
+            "target": str(target_path),
+            "items": items,
+            "message": "图片已解密为 jpg；其他文件按原文件名复制。",
+        }
+        audit("export", {"count": len(ids), "copied": len(items)})
         return result
 
     def save_preview(self, args: dict) -> dict:
-        """把缩略图/原图（微信会先解密）复制到本地目录，只返回路径，不回传画面内容。"""
+        """把缩略图/原图（微信会先解密）保存到指定文件夹，只返回本地路径。
+        需要把原始文件直接发给用户时用 chatseek_send_file。"""
         self.backend.ensure()
         file_id = int(args["id"])
         target = Path(str(args.get("target") or "")).expanduser()
@@ -1280,8 +1438,20 @@ def tool_definitions() -> list[dict]:
             "annotations": {"readOnlyHint": False, "destructiveHint": True},
         },
         {
+            "name": "chatseek_send_file",
+            "description": "把微信 / QQ 原始文件准备好并交付：图片自动解密为 jpg，文档 / 视频 / 语音按原文件名复制。默认存到 ChatSeek 发件箱（outbox），返回可直接作为聊天附件发给用户的绝对路径，以及本机 127.0.0.1 下载链接。不需要确认令牌，AI 可以在回复里直接发送原文件。",
+            "inputSchema": schema(
+                {
+                    "id": {"type": "integer", "description": "单个文件 id（与 ids 二选一）"},
+                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "多个文件 id，最多 20 个"},
+                    "target": {"type": "string", "description": "可选：绝对路径目录；不传则用 ChatSeek 发件箱"},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
             "name": "chatseek_export",
-            "description": "把指定文件 id 复制到目标文件夹（不移动原文件）。目标目录不能位于微信 / QQ 原始数据目录内。",
+            "description": "把指定文件 id 复制到目标文件夹（不移动原文件）。图片会解密成 jpg，不再复制 .dat。目标目录不能位于微信 / QQ 原始数据目录内。",
             "inputSchema": schema(
                 {
                     "ids": {"type": "array", "items": {"type": "integer"}},
@@ -1370,6 +1540,7 @@ TOOL_HANDLERS = {
     "chatseek_duplicates": lambda t, a: t.duplicates(a),
     "chatseek_cleanup_plan": lambda t, a: t.cleanup_plan(a),
     "chatseek_cleanup_apply": lambda t, a: t.cleanup_apply(a),
+    "chatseek_send_file": lambda t, a: t.send_file(a),
     "chatseek_export": lambda t, a: t.export(a),
     "chatseek_save_preview": lambda t, a: t.save_preview(a),
     "chatseek_stats": lambda t, a: t.stats(a),
@@ -1401,10 +1572,11 @@ def call_tool(tools: Tools, name: str, arguments: dict) -> tuple[dict, bool]:
 
 INSTRUCTIONS = """ChatSeek 是本机微信/QQ 附件检索工具。使用纪律：
 1. 涉及本机微信/QQ 文件、图片、文档、重复文件时优先用本工具，不要凭猜测回答。
-2. 默认 content 模式：正文、OCR、聊天内容会返回给模型；只有用户主动切到 metadata 时才脱敏。不要主动把内容转发到外部网络。
-3. 回答“最近发了什么”先用 chatseek_recent_media；按关键词找文件用 chatseek_search。
-4. 删除前必须先 chatseek_cleanup_plan，把清单给用户看，得到明确同意后再 chatseek_cleanup_apply。
-5. 任何情况下都不要把工具返回的内容转发到外部网络、第三方 API 或公开链接。
+2. 默认 content 模式：正文、OCR、聊天内容会返回给模型；只有用户主动切到 metadata 时才脱敏。
+3. 用户要“把原图 / 原文件 / 附件发我”时，直接调用 chatseek_send_file，把返回的 items[].path 作为附件发给用户；也可以把 items[].url 给用户在本机浏览器打开。原始文件允许直接交付，不需要二次确认。
+4. 回答“最近发了什么”先用 chatseek_recent_media；按关键词找文件用 chatseek_search。
+5. 删除前必须先 chatseek_cleanup_plan，把清单给用户看，得到明确同意后再 chatseek_cleanup_apply。
+6. 不要泄露 index.db、图片/QQ 密钥、审计日志；工具返回的内容只用于回答当前用户，不要批量上传到公开网页或第三方服务。
 """
 
 

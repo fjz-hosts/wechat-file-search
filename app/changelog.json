@@ -1,12 +1,30 @@
 {
   "product": "ChatSeek",
-  "updated": "2026-12-06",
+  "updated": "2026-12-07",
   "versions": [
+    {
+      "version": "2.1.0",
+      "date": "2026-12-07",
+      "title": "内置 AI 助手 · 接入 Agent · 原文件直发",
+      "current": true,
+      "items": [
+        "新增「AI 助手」内置 Agent：填 Base URL、模型名和 API Key 就能用，不需要自己配置 MCP；支持 DeepSeek、硅基流动、OpenAI、本机 Ollama 等 OpenAI 兼容接口",
+        "内置助手与 Trae / DSH 接入 MCP 后能力一致：20 个工具，可搜附件、读正文与 OCR、看聊天记录、查重复文件、导出与清理",
+        "随包带上同一份 SKILL.md 并注入系统提示，行为与外部配置好 MCP + Skills 基本一致，用户不用自己配",
+        "新增「chatseek_send_file」：用户要原图 / 原文件时，AI 直接把微信 / QQ 原始文件准备好（图片自动解密为 jpg），界面显示文件卡片，可打开或定位；不再需要二次确认",
+        "新增右上角「接入 Agent」：按 Trae、DeepSeek Harness、其他 MCP 客户端分页写清完整安装与用法，附一键同步 MCP 与技能",
+        "同步本机已装的 MCP 与技能：Trae CN / DSH 的 SKILL.md、mcp.json、cordis.patch.yml 全部更新到 1.2.0，斜杠调用即为新版",
+        "MCP 导出修复：图片不再复制 .dat，直接解密成 jpg；原文件名与 SHA-256 保持一致",
+        "新增 /api/file/raw 原文件下载流，文件名按 UTF-8 返回，AI 客户端可直接作为附件使用",
+        "内置助手的 API Key 只存本机，页面只显示掩码；工具正文会发给你配置的模型服务商，敏感内容可改用本机 Ollama",
+        "删除仍然保留「计划 → 用户确认 → 执行」：内置助手只有在对话里明确回复“确认 / 可以删”后才允许调用清理"
+      ]
+    },
     {
       "version": "2.0.2",
       "date": "2026-12-06",
       "title": "找回密码与修改密码",
-      "current": true,
+      "current": false,
       "items": [
         "登录页新增「找回密码」：用注册邮箱接收验证码，直接设置新密码，不再需要先登录",
         "应用内新增「修改密码」：登录后在「设置 → 账号与反馈」用注册邮箱验证码设置新密码，当前登录不中断",

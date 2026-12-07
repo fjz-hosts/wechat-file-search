@@ -1,28 +1,66 @@
 # ChatSeek 外部集成接口（MCP + Skill）
 
-把 ChatSeek 的本地索引能力交给 AI：搜索微信 / QQ 附件、看最近图片、读文档正文与图片 OCR、找重复文件、清理、导出、只读聊天记录。
+把 ChatSeek 的本地索引能力交给 AI：搜索微信 / QQ 附件、看最近图片、读文档正文与图片 OCR、找重复文件、清理、导出，**以及把微信 / QQ 的原始文件直接发给用户**。
 
 **一句话架构**：MCP 服务只做本地薄封装，所有检索、解密、清理仍然由 ChatSeek 自己的后端执行，不重写、不复制数据。
 
 ```
-AI 客户端
+AI 客户端（Trae / DSH / Claude / Cursor …）
    │  stdio (JSON-RPC)
    ▼
 chatseek_mcp.py  ── 只连 127.0.0.1 ──▶  ChatSeek 后端 (app/server.py)
    │                                      │
-   │ 隐私闸门 / 审计日志                    ▼
+   │ 隐私配置 / 审计日志                    ▼
    └──────────────────────────────▶  index.db + 原始附件
 ```
 
+当前版本：MCP `1.2.0`，技能 `1.2.0`，20 个工具；客户端 `2.1.0` 起自带 AI 助手。
+
 ---
 
-## 一、隐私边界（先看这一节）
+## 零、不想配置 MCP？用客户端内置 AI 助手
+
+ChatSeek 2.1.0 左侧新增 **「AI 助手」**：内置 Agent，复用同一套 20 个工具，不需要安装 MCP、不需要改 `mcp.json` / `cordis.patch.yml`。
+
+- 只需要在「模型设置」里填 Base URL、模型名、API Key；支持 DeepSeek、硅基流动、OpenAI、本机 Ollama。
+- 内置助手会把同一份 `SKILL.md` 并进系统提示，行为和 Trae / DSH 里配置好 MCP + Skills 基本一致；工具仍是那 20 个。
+- 要原文件时，助手会直接生成文件卡片，可打开或定位；和 `chatseek_send_file` 的能力一致。
+- 配置只存本机，页面只显示掩码；不想用可以直接忽略，原有检索与外部 MCP 接入都不受影响。
+- 如果团队统一用 Trae / DSH，仍建议按下面的方式接入 MCP，把能力带进日常 IDE。
+
+---
+
+## 一、客户端里的一键入口
+
+ChatSeek 主界面右上角新增 **「接入 Agent」**：
+
+| 页签 | 内容 |
+| --- | --- |
+| 快速接入 | 本机 MCP 版本、Python、技能状态、发件箱；一键同步；已检测客户端列表 |
+| Trae | `mcp.json` 完整配置、技能目录、重启与斜杠用法 |
+| DeepSeek Harness | `cordis.patch.yml` 配置、技能中心、`/chatseek` 用法 |
+| 其他客户端 | 通用 `mcpServers` JSON、CLI 兜底、`register.ps1` |
+| 用法与工具 | 授权边界、典型问法、20 个工具清单 |
+
+底部 **「同步 MCP 与技能」** 会做四件事：
+
+1. 把 `chatseek_mcp.py` 同步到 `%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py`；
+2. 把新版 `SKILL.md` 同步到已存在的 `~/.dsh/skills/chatseek`、`~/.trae-cn/skills/chatseek`；
+3. 合并 Trae 的 `mcp.json`（自动备份）；
+4. 改写 DSH `cordis.patch.yml` 里已有的 `chatseek` 配置块（自动备份）。
+
+同步后**完全退出并重启** Trae / DSH，斜杠调用的就是新版技能。
+
+---
+
+## 二、授权边界（先看这一节）
 
 | 事实 | 说明 |
 | --- | --- |
 | MCP 进程不联网 | 除 `chatseek_install` 下载安装包外，不发出任何网络请求；本地请求显式禁用系统代理 |
 | 解密只在本机 | 微信 `.dat`、QQ 库解密仍由 ChatSeek 后端完成，MCP 只拿结果 |
 | 默认内容模式 | `privacy=content`：默认返回正文 / OCR / 聊天内容，AI 可直接回答“图里写了什么”“文档正文是什么” |
+| 原始文件可直接发 | `chatseek_send_file` 把图片解密、其他文件按原名复制到发件箱，返回可直接作为聊天附件的路径；**不需要确认令牌** |
 | 元数据可切回 | `privacy=metadata`：只回文件名、时间、大小、路径、正文/OCR 长度，不回正文、OCR、聊天内容 |
 | 内容切换 | 默认 `allow_content_switch=true`；如要收紧，改成 `false`，模型就不能自己切回 content |
 | 删除可控 | 先出计划 → 拿 `confirm_token` → 再执行；删除走回收站，重复文件执行前会再次逐字节校验 |
@@ -32,15 +70,19 @@ chatseek_mcp.py  ── 只连 127.0.0.1 ──▶  ChatSeek 后端 (app/server.
 
 所以：
 
-- 默认 `content`：AI 可直接读正文 / OCR / 聊天记录，适合你明确接受内容进入模型上下文的场景；
+- 默认 `content`：AI 可直接读正文 / OCR / 聊天记录，也可把原文件作为附件发给用户；
 - 只让 AI 找文件、不读内容 → 切 `metadata`；
-- 需要给用户看图片 → 用 `chatseek_save_preview` 存到本地目录，只把路径给 AI，画面不进上下文。
+- 只给用户看图片但不想让画面进上下文 → 用 `chatseek_save_preview` 存到本地目录，只把路径给 AI。
 
 ---
 
-## 二、接入方式
+## 三、接入方式
 
-### 方式 A：一键写配置（推荐）
+### 方式 A：客户端按钮（推荐）
+
+打开 ChatSeek → 右上角 **接入 Agent** → **同步 MCP 与技能** → 按页签核对配置 → 重启客户端。
+
+### 方式 B：一键写配置
 
 ```powershell
 cd F:\Desktop\微信附件与聊天记录本地检索工具\integration
@@ -57,19 +99,19 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
 指定客户端或路径：
 
 ```powershell
-.\register.ps1 -Client claude
+.\register.ps1 -Client trae-cn
 .\register.ps1 -ConfigPath "D:\Apps\SomeAI\mcp.json"
 .\register.ps1 -Python "C:\Users\Administrator\AppData\Local\Programs\Python\Python313\python.exe"
 ```
 
-### 方式 B：手动填 JSON
+### 方式 C：手动填 JSON
 
 ```json
 {
   "mcpServers": {
     "chatseek": {
       "command": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
-      "args": ["F:\\Desktop\\微信附件与聊天记录本地检索工具\\integration\\chatseek_mcp.py"],
+      "args": ["C:\\Users\\Administrator\\AppData\\Local\\ChatSeek\\mcp\\chatseek_mcp.py"],
       "env": { "CHATSEEK_MCP_PRIVACY": "content" }
     }
   }
@@ -78,22 +120,43 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
 
 > `command` 必须是真正的 `python.exe`，不能是 `py.exe` 启动器，否则部分客户端拉起子进程会失败。
 
-### 方式 C：客户端不支持 MCP 时用 CLI
+### 方式 D：客户端不支持 MCP 时用 CLI
 
 ```powershell
 # 列出工具
-py integration\chatseek_mcp.py --list-tools
+python "%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py" --list-tools
 
 # 调用任意工具
-py integration\chatseek_mcp.py --cli recent_media --args "{\"days\":7,\"category\":\"图片\"}"
-py integration\chatseek_mcp.py --cli search --args "{\"q\":\"合同\",\"category\":\"文档\"}"
+python "%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py" --cli recent_media --args "{\"days\":7,\"category\":\"图片\"}"
+python "%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1,2]}"
 ```
 
 返回都是 JSON，AI 直接读 stdout 即可。
 
-### 方式 D：DeepSeek Harness（Cordis profile）
+### 方式 E：Trae / Trae CN
 
-DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而是写 profile 的 `cordis.patch.yml`。在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 追加：
+1. 配置文件：`%APPDATA%\Trae CN\User\mcp.json`（国际版是 `%APPDATA%\Trae\User\mcp.json`），内容同上面的 `mcpServers`。
+2. 技能目录：`%USERPROFILE%\.trae-cn\skills\chatseek\SKILL.md`。可用以下命令同步：
+
+```powershell
+Copy-Item -Recurse -Force integration\skill\chatseek "$env:USERPROFILE\.trae-cn\skills\chatseek"
+```
+
+3. 完全退出 Trae 再启动；技能面板出现 `chatseek` 即接入成功。支持斜杠时直接输入：
+
+```text
+/chatseek 帮我查最近 30 天的图片
+```
+
+4. 想要“发我原图”时，直接说：
+
+```text
+/chatseek 把上周那张座位表的原文件发我
+```
+
+### 方式 F：DeepSeek Harness（Cordis profile）
+
+DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而是写 profile 的 `cordis.patch.yml`。在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 追加或替换：
 
 ```yaml
 - id: mcp-manager
@@ -103,7 +166,7 @@ DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而�
         transport: stdio
         command: 'C:\Users\Administrator\AppData\Local\Programs\Python\Python313\python.exe'
         args:
-          - 'F:\Desktop\微信附件与聊天记录本地检索工具\integration\chatseek_mcp.py'
+          - 'C:\Users\Administrator\AppData\Local\ChatSeek\mcp\chatseek_mcp.py'
         env:
           CHATSEEK_MCP_PRIVACY: content
           CHATSEEK_PROJECT: 'F:\Desktop\微信附件与聊天记录本地检索工具'
@@ -116,7 +179,7 @@ DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而�
 MCP 注册只提供工具，不会自动让技能出现在 DSH 技能中心。把技能目录复制到用户技能根：
 
 ```powershell
-Copy-Item -Recurse integration\skill\chatseek "$env:USERPROFILE\.dsh\skills\chatseek"
+Copy-Item -Recurse -Force integration\skill\chatseek "$env:USERPROFILE\.dsh\skills\chatseek"
 ```
 
 DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对话框输入：
@@ -129,11 +192,11 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 ---
 
-## 三、工具清单
+## 四、工具清单（20 个）
 
 | 工具 | 用途 | 是否碰内容 |
 | --- | --- | --- |
-| `chatseek_status` | 安装状态、版本、后端、平台、索引规模、隐私模式 | 否 |
+| `chatseek_status` | 安装状态、版本、后端、平台、索引规模、隐私模式、发件箱 | 否 |
 | `chatseek_install` | 未安装时从镜像下载并静默安装 | 否 |
 | `chatseek_scan` | 扫描 / 取消 / 进度 | 否 |
 | `chatseek_enrich` | 生成缩略图与封面、本地 OCR | 否 |
@@ -144,8 +207,9 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 | `chatseek_duplicates` | 重复文件分组（快速 / SHA-256 精确） | 元数据 |
 | `chatseek_cleanup_plan` | 生成清理计划，返回确认令牌 | 元数据 |
 | `chatseek_cleanup_apply` | 凭令牌执行清理 | 否 |
-| `chatseek_export` | 复制到指定目录 | 否 |
-| `chatseek_save_preview` | 图片解密后存本地，只回路径 | 否（画面不进上下文） |
+| **`chatseek_send_file`** | **把原始文件（图片解密为 jpg）放进发件箱，返回可直接发给用户的路径与下载链接** | **否（文件本身不进上下文）** |
+| `chatseek_export` | 批量导出到指定目录，图片解密为 jpg | 否 |
+| `chatseek_save_preview` | 图片 / 缩略图存本地，只回路径 | 否 |
 | `chatseek_stats` | 分类 / 账号 / 年月 / 进度统计 | 否 |
 | `chatseek_roots` | 已探测的数据目录 | 否 |
 | `chatseek_platform` | 切换微信 / QQ | 否 |
@@ -157,13 +221,14 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 - “我最近发了哪些图片？” → `chatseek_recent_media(days=7, category="图片")`
 - “上个月有没有收到过报价单？” → `chatseek_search(q="报价单", date_from=..., date_to=...)`
-- “这张图里写了什么？” → 先 `chatseek_search` 定位，再 `chatseek_read_text(part="ocr")`（默认 content 可直接读）
+- “这张图里写了什么？” → 先 `chatseek_search` 定位，再 `chatseek_read_text(part="ocr")`
+- **“把这张原图 / 这份原文件发我。” → `chatseek_send_file(id=...)`，把 `items[].path` 作为附件发给用户**
 - “帮我清一下重复文件，能省多少？” → `chatseek_cleanup_plan(kind="duplicates")`，用户确认后 `chatseek_cleanup_apply`
 - “把这几份文档导出到桌面” → `chatseek_export(ids=[...], target="C:\\Users\\...\\Desktop\\导出")`
 
 ---
 
-## 四、自动安装与版本
+## 五、自动安装与版本
 
 - 只在本机**未安装**时自动安装；
 - 安装包地址：`https://github.com/fjz-hosts/wechat-file-search/releases/latest/download/latest.yml`，按 `gh-proxy.org → ghproxy.imciel.com → ghfast.top → hk.gh-proxy.com → gh.monlor.com → gh-proxy.com → GitHub` 依次尝试；
@@ -174,7 +239,7 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 ---
 
-## 五、配置项
+## 六、配置项
 
 配置文件：`%LOCALAPPDATA%\ChatSeek\mcp-config.json`（可用 `CHATSEEK_MCP_CONFIG` 覆盖）
 
@@ -184,6 +249,7 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
   "allow_content_switch": true,
   "allow_cleanup": true,
   "allow_export": true,
+  "allow_send_file": true,
   "allow_install": true,
   "allow_key_extract": false,
   "expose_paths": true,
@@ -198,6 +264,7 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 | `allow_content_switch` | 默认 true；设为 false 后，只能由用户在本机执行 `--allow-content` 打开，模型无法自行解锁 |
 | `allow_cleanup` | 是否允许清理（仍需确认令牌） |
 | `allow_export` | 是否允许导出 |
+| `allow_send_file` | 是否允许把原始文件直接交付给用户，默认 true |
 | `allow_install` | 是否允许自动下载安装 |
 | `allow_key_extract` | 是否允许 AI 触发密钥提取（QQ 会重启 QQ，默认关） |
 | `expose_paths` | 是否把本地绝对路径返回给模型 |
@@ -207,21 +274,62 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 ---
 
-## 六、排错
+## 七、更新已装的 MCP 与技能
+
+旧版只提供 19 个工具，且不允许直接发原文件。升级到 `1.2.0` 后，按下面顺序更新：
+
+| 位置 | 文件 |
+| --- | --- |
+| MCP 服务（固定入口） | `%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py` |
+| DSH 技能 | `%USERPROFILE%\.dsh\skills\chatseek\SKILL.md` |
+| Trae 技能 | `%USERPROFILE%\.trae-cn\skills\chatseek\SKILL.md` |
+| Trae MCP 配置 | `%APPDATA%\Trae CN\User\mcp.json` |
+| DSH MCP 配置 | `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml` |
+
+最省事：ChatSeek → **接入 Agent → 同步 MCP 与技能**。
+
+手工命令：
+
+```powershell
+# 1) MCP 服务
+Copy-Item -Force integration\chatseek_mcp.py "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py"
+
+# 2) 两个技能目录
+Copy-Item -Recurse -Force integration\skill\chatseek "$env:USERPROFILE\.dsh\skills\chatseek"
+Copy-Item -Recurse -Force integration\skill\chatseek "$env:USERPROFILE\.trae-cn\skills\chatseek"
+
+# 3) 让 Trae 重新注册（会备份）
+powershell -ExecutionPolicy Bypass -File integration\register.ps1 -Client trae-cn
+```
+
+DSH 的 `cordis.patch.yml` 建议用按钮同步，或按上面的 YAML 手动替换 `chatseek` 块。改完**完全退出并重启**客户端。
+
+验证：
+
+```powershell
+python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --list-tools   # 应看到 20 个，含 chatseek_send_file
+python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --selftest
+```
+
+---
+
+## 八、排错
 
 | 现象 | 处理 |
 | --- | --- |
 | `本机没有找到 ChatSeek` | 调 `chatseek_install`，或手动安装后重启客户端 |
 | `等待后端就绪超时` | 先手动打开一次 ChatSeek；或把 `CHATSEEK_BACKEND_URL` 指向正在运行的端口 |
 | 图片搜不到文字 | 先 `chatseek_enrich(action="start")`，等 OCR 跑完再搜 |
-| 微信图片打不开 | 需要图片密钥：在 ChatSeek 界面里提取一次，或把 `allow_key_extract` 设为 `true` |
+| 微信图片打不开 / 发不出 | 需要图片密钥：在 ChatSeek 界面里提取一次，或把 `allow_key_extract` 设为 `true` |
+| 工具列表里没有 `chatseek_send_file` | 还是旧版 MCP：按第七节同步 `chatseek_mcp.py`，完全退出客户端再启动 |
+| 斜杠技能还是旧版 | 技能目录没同步：点「接入 Agent → 同步 MCP 与技能」，或手工复制 `SKILL.md`，重启客户端 |
 | QQ 聊天记录为空 | 先在 ChatSeek 里提取 QQ 密钥；QQ 大版本升级后旧密钥会失效 |
 | 客户端看不到工具 | 完全退出客户端再启动；确认 `command` 是 `python.exe` 而不是 `py.exe` |
 | 端口冲突 | MCP 会自动挑空闲端口；也可用 `CHATSEEK_BACKEND_URL` 指定 |
 
 ---
 
-## 七、已验证
+## 九、已验证
 
 在 v2.0.2 索引（477 个文件 / 268 张图片 / 180 份文档）上实测：
 
@@ -230,8 +338,8 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 - content 模式下 `snippet`、`body`、`ocr_text`、聊天消息均可读；metadata 模式下这些字段被移除，`chatseek_read_text` 被拒绝并返回原因；
 - content 实测：文档正文 2,929 字、OCR 索引 210、聊天 100 个会话、最近会话 500 条消息可读；
 - 补 OCR 实测：158 张待处理图片，100 张识别出文字，索引 `ocr_indexed` 从 0 增至 210；OCR 文本可被 FTS 检索命中；
-- 文档正文读取成功（2,929 字）；导出副本、微信图片解密落地均正常；
-- MCP `initialize` / `tools/list`（19 个工具）/ `tools/call` 握手正常；
+- **原文件直发实测：微信 `.dat` 图片解密为 1706×1280 JPEG，文档 SHA-256 与原文件一致；`/api/file/raw` 返回带 UTF-8 文件名的下载流；**
+- MCP `initialize` / `tools/list`（20 个工具）/ `tools/call` 握手正常；
 - 两个 MCP 实例同时启动时，通过 `%LOCALAPPDATA%\ChatSeek\mcp-runtime.json` 复用同一后端。
 
 > OCR 与微信图片解密依赖本机环境；首次使用请先跑一次 `chatseek_enrich`。

@@ -22,6 +22,17 @@ if (-not (Test-Path -LiteralPath $ScriptPath)) {
     throw "找不到 $ScriptPath"
 }
 
+# 客户端统一指向稳定入口，避免仓库移动后 MCP 失效；每次注册顺手同步到最新版
+$StableDir = Join-Path $env:LOCALAPPDATA 'ChatSeek\mcp'
+$Stable = Join-Path $StableDir 'chatseek_mcp.py'
+if (-not $DryRun) {
+    if (-not (Test-Path -LiteralPath $StableDir)) {
+        New-Item -ItemType Directory -Path $StableDir -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $ScriptPath -Destination $Stable -Force
+    Write-Host "已同步 MCP 服务：$Stable"
+}
+
 function Resolve-PythonPath {
     param([string]$Explicit)
     if ($Explicit) { return $Explicit }
@@ -89,7 +100,7 @@ if (-not $candidates -or $candidates.Count -eq 0) {
 
 $entry = [ordered]@{
     command = $Python
-    args    = @($ScriptPath)
+    args    = @($Stable)
     env     = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content' }
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot

@@ -37,6 +37,14 @@ DEFAULTS: dict[str, Any] = {
     "chat_decrypt": False,
     # 上次运行的版本号：用于升级后展示「本次更新内容」
     "last_run_version": "",
+    # 内置 AI 助手：OpenAI 兼容接口配置（只存本机，不上传）
+    "agent": {
+        "base_url": "https://api.deepseek.com",
+        "model": "deepseek-chat",
+        "api_key": "",
+        "temperature": 0.3,
+        "max_steps": 8,
+    },
 }
 
 
