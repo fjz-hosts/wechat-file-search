@@ -30,6 +30,19 @@ $sig = "$latest.sig"
 if (Test-Path $sig) { $files += $sig }
 
 if (-not $Notes) {
+    # 优先用应用内更新日志生成发布说明，避免每个版本都贴同一段旧文案
+    $clPath = "app/changelog.json"
+    if (Test-Path $clPath) {
+        $cl = Get-Content $clPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $entry = $cl.versions | Where-Object { $_.version -eq $version } | Select-Object -First 1
+        if ($entry) {
+            $lines = @("ChatSeek v$version", "", "**$($entry.title)**", "")
+            foreach ($item in $entry.items) { $lines += "- $item" }
+            $Notes = ($lines -join "`n")
+        }
+    }
+}
+if (-not $Notes) {
     $Notes = @"
 ChatSeek v$version
 

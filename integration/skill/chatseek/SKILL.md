@@ -26,11 +26,11 @@ version: "1.2.0"
 只有当前环境没有 MCP 时，才用 CLI 兜底，并先跑技能自带脚本（会同步 MCP 服务、自检、可选静默安装）：
 
 ```powershell
-python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --cli <工具名> --args "<JSON>"
+python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --cli <工具名> --args "<JSON>"
 powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" -Install
 ```
 
-它会把 MCP 服务放到 `%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py`，并在源码运行时自动带上 `CHATSEEK_PROJECT`。
+它会把 MCP 服务放到 `<ChatSeek 数据目录>\mcp\chatseek_mcp.py`（安装在 D 盘就是 `D:\WeSeek\data\mcp`），并在源码运行时自动带上 `CHATSEEK_PROJECT`。
 
 首次使用严格按下面顺序，不要跳步：
 
@@ -51,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 3. **内容是给当前用户看的。** 不要把正文、OCR、聊天记录批量上传到公开网页、代码仓库、公开链接或第三方服务；用户本人要文件时直接发。
 4. **删除必须二次确认。** 先把 `chatseek_cleanup_plan` 的清单用人类可读的方式列给用户，得到明确“可以删 / 确认”后，才把 `confirm_token` 传给 `chatseek_cleanup_apply`。用户没有明确同意时，只能停在计划阶段。
 5. **不主动提取密钥。** `chatseek_extract_key` 默认禁用；QQ 提取会重启 QQ，必须让用户自己在 ChatSeek 界面操作。微信图片解密失败时，让用户在 ChatSeek 里提取一次图片密钥，再重试 `chatseek_send_file`。
-6. 不要把 `%LOCALAPPDATA%\ChatSeek\data\config.json`、`index.db`、密钥、审计日志的内容发给任何人。
+6. 不要把数据目录里的 `config.json`、`index.db`、密钥、审计日志的内容发给任何人（数据目录默认是安装目录下的 `data`）。
 
 ---
 
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 要点：
 
 - 图片会自动解密成 `jpg`，不会再是 `.dat`；文档、视频、语音按原文件名复制。
-- 默认目录是 `%LOCALAPPDATA%\ChatSeek\data\outbox`（开发模式在项目 `data\outbox`），可用 `target` 指定其他绝对路径。
+- 默认目录是数据目录下的 `outbox`（安装在 D 盘就是 `D:\WeSeek\data\outbox`；开发模式在项目 `data\outbox`），可用 `target` 指定其他绝对路径。
 - 批量最多 20 个；`items[].bytes` 是实际大小，`failed` 会说明哪些文件失败。
 - 同时给了 `items[].url`（`http://127.0.0.1:<端口>/api/file/raw?id=...`），适合在客户端里直接打开或下载。
 - 微信图片解密失败时返回明确原因：先在 ChatSeek 界面提取图片密钥，或 `chatseek_enrich(try_key=true)`。
@@ -147,9 +147,11 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 ## 八、自检命令
 
 ```powershell
-python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --selftest
-python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --list-tools
-python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1]}"
+python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --selftest
+python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --list-tools
+python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1]}"
 ```
 
 `--selftest` 返回 `ok=true`、后端版本、索引数量，才算可用；`--list-tools` 应能看到 20 个工具（含 `chatseek_send_file`）。
+
+

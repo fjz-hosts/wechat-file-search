@@ -22,8 +22,40 @@ if (-not (Test-Path -LiteralPath $ScriptPath)) {
     throw "找不到 $ScriptPath"
 }
 
-# 客户端统一指向稳定入口，避免仓库移动后 MCP 失效；每次注册顺手同步到最新版
-$StableDir = Join-Path $env:LOCALAPPDATA 'ChatSeek\mcp'
+# 客户端统一指向稳定入口，避免仓库移动后 MCP 失效；每次注册顺手同步到最新版。
+# 稳定入口放在 ChatSeek 的数据目录（安装目录下的 data\mcp），不再写 %LOCALAPPDATA%。
+function Resolve-ChatSeekData {
+    if ($env:CHATSEEK_DATA) { return $env:CHATSEEK_DATA }
+    if ($env:CHATSEEK_INSTALL_DIR) { return (Join-Path $env:CHATSEEK_INSTALL_DIR 'data') }
+    $projectRoot = Split-Path -Parent $PSScriptRoot
+    if (Test-Path -LiteralPath (Join-Path $projectRoot 'app\main.py')) {
+        return (Join-Path $projectRoot 'data')
+    }
+    foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        try {
+            $entry = Get-ItemProperty -Path $root -ErrorAction Stop |
+                Where-Object { $_.DisplayName -match 'ChatSeek' } | Select-Object -First 1
+        } catch {
+            continue
+        }
+        if (-not $entry) { continue }
+        $install = $entry.InstallLocation
+        if (-not $install -and $entry.DisplayIcon) {
+            $install = Split-Path -Parent ($entry.DisplayIcon.Trim('"'))
+            if ((Split-Path -Leaf $install) -eq 'backend') { $install = Split-Path -Parent (Split-Path -Parent $install) }
+        }
+        if ($install -and (Test-Path -LiteralPath $install)) {
+            return (Join-Path $install 'data')
+        }
+    }
+    return (Join-Path $env:LOCALAPPDATA 'ChatSeek\data')
+}
+
+$DataDir = Resolve-ChatSeekData
+$env:CHATSEEK_DATA = $DataDir
+$StableDir = Join-Path $DataDir 'mcp'
 $Stable = Join-Path $StableDir 'chatseek_mcp.py'
 if (-not $DryRun) {
     if (-not (Test-Path -LiteralPath $StableDir)) {
@@ -101,7 +133,7 @@ if (-not $candidates -or $candidates.Count -eq 0) {
 $entry = [ordered]@{
     command = $Python
     args    = @($Stable)
-    env     = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content' }
+    env     = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content'; CHATSEEK_DATA = $DataDir }
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 if (Test-Path -LiteralPath (Join-Path $projectRoot 'app\main.py')) {

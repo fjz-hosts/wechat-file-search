@@ -16,7 +16,42 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$TargetDir = Join-Path $env:LOCALAPPDATA 'ChatSeek\mcp'
+# 数据目录跟安装目录走（<安装目录>\data），不再默认写 %LOCALAPPDATA%
+function Resolve-ChatSeekData {
+    if ($env:CHATSEEK_DATA) { return $env:CHATSEEK_DATA }
+    if ($env:CHATSEEK_INSTALL_DIR) { return (Join-Path $env:CHATSEEK_INSTALL_DIR 'data') }
+    try {
+        $project = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path
+        if (Test-Path -LiteralPath (Join-Path $project 'app\main.py')) {
+            return (Join-Path $project 'data')
+        }
+    } catch {
+        # 不是源码目录，继续找安装位置
+    }
+    foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        try {
+            $entry = Get-ItemProperty -Path $root -ErrorAction Stop |
+                Where-Object { $_.DisplayName -match 'ChatSeek' } | Select-Object -First 1
+        } catch {
+            continue
+        }
+        if (-not $entry) { continue }
+        $install = $entry.InstallLocation
+        if (-not $install -and $entry.DisplayIcon) {
+            $install = Split-Path -Parent ($entry.DisplayIcon.Trim('"'))
+            if ((Split-Path -Leaf $install) -eq 'backend') { $install = Split-Path -Parent (Split-Path -Parent $install) }
+        }
+        if ($install -and (Test-Path -LiteralPath $install)) {
+            return (Join-Path $install 'data')
+        }
+    }
+    return (Join-Path $env:LOCALAPPDATA 'ChatSeek\data')
+}
+
+$DataDir = Resolve-ChatSeekData
+$TargetDir = Join-Path $DataDir 'mcp'
 $Target = Join-Path $TargetDir 'chatseek_mcp.py'
 $ProjectRoot = ''
 try {
@@ -108,7 +143,7 @@ if ($code -ne 0 -and $Install) {
 
 Write-Host ""
 Write-Host '== MCP 配置（粘贴到客户端的 mcpServers） =='
-$envMap = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content' }
+$envMap = [ordered]@{ CHATSEEK_MCP_PRIVACY = 'content'; CHATSEEK_DATA = $DataDir }
 if ($ProjectRoot) { $envMap['CHATSEEK_PROJECT'] = $ProjectRoot }
 $config = [ordered]@{
     mcpServers = [ordered]@{

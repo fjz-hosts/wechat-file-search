@@ -179,7 +179,8 @@ def _integration_dir() -> Path | None:
 
 
 def _mcp_target() -> Path:
-    return _local_appdata() / APP_NAME / "mcp" / "chatseek_mcp.py"
+    """MCP 服务固定入口：跟数据目录走，放安装目录下，不占系统盘。"""
+    return paths.home_dir() / "mcp" / "chatseek_mcp.py"
 
 
 def _mcp_version(path: Path) -> str:
@@ -712,11 +713,7 @@ class Api:
                 f'& "{python or "python.exe"}" "{mcp_path}" --cli send_file --args "{{\\"ids\\":[1,2]}}"',
             ]
         )
-        outbox = paths.home_dir() / "outbox"
-        try:
-            outbox.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
+        outbox = paths.outbox_dir()
         return {
             "ok": True,
             "app_version": __version__,
@@ -828,6 +825,13 @@ class Api:
                 pass
         handler.close_connection = True
         return None
+
+    def agent_title(self, body: dict) -> dict:
+        """按第一句话给对话起名；模型不可用时返回本地截断标题。"""
+        try:
+            return agent.suggest_title(body or {})
+        except Exception as exc:
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
 
     def agent_test(self, body: dict) -> dict:
         try:
@@ -1458,6 +1462,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/agent/config": lambda: api.agent_config_save(body),
             "/api/agent/models": lambda: api.agent_models(body),
             "/api/agent/chat": lambda: api.agent_chat(body),
+            "/api/agent/title": lambda: api.agent_title(body),
             "/api/agent/test": lambda: api.agent_test(body),
             "/api/settings": lambda: api.save_settings(body),
             "/api/platform": lambda: api.set_platform(body),

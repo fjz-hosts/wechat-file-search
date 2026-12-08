@@ -282,53 +282,94 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <!-- 内置 AI 助手 -->
     <section class="view" id="view-assistant">
       <div class="view-head compact assistant-head">
-        <div>
-          <h1>AI 助手</h1>
-          <p class="sub" id="assistantSub">内置 Agent，直接用本机索引；只需要配置你自己的模型</p>
+        <div class="assistant-head-left">
+          <button type="button" class="assistant-sidebar-toggle" id="assistantSidebarToggle" title="收起对话列表" aria-label="收起对话列表" aria-expanded="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
+          </button>
+          <div>
+            <h1>AI 助手</h1>
+            <p class="sub" id="assistantSub">内置 Agent，直接用本机索引；只需要配置你自己的模型</p>
+          </div>
         </div>
         <div class="inline-actions">
+          <button class="btn ghost sm assistant-new-mini" id="assistantNewChatHead">＋ 新对话</button>
           <button class="btn ghost sm" id="assistantConfigBtn">模型设置</button>
-          <button class="btn ghost sm" id="assistantClearBtn">新对话</button>
         </div>
       </div>
 
+      <div class="assistant-layout">
+        <aside class="assistant-sidebar">
+          <button type="button" class="assistant-new-btn" id="assistantNewChatBtn">
+            <svg class="assistant-new-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="M12 8.4v7.2M8.4 12h7.2"/></svg>新对话
+          </button>
+          <div class="assistant-conv-list" id="assistantConvList"></div>
+        </aside>
+        <div class="assistant-main">
       <div class="assistant-config" id="assistantConfig" hidden>
         <div class="assistant-config-head">
-          <strong>模型设置</strong>
-          <span>支持任意 OpenAI 兼容接口；配置只存本机</span>
-        </div>
-        <div class="assistant-presets" id="assistantPresets">
-          <button type="button" data-preset="deepseek">DeepSeek</button>
-          <button type="button" data-preset="siliconflow">硅基流动</button>
-          <button type="button" data-preset="openai">OpenAI</button>
-          <button type="button" data-preset="ollama">本机 Ollama</button>
-        </div>
-        <div class="assistant-form">
-          <label>Base URL<input id="assistantBaseUrl" spellcheck="false" placeholder="https://api.deepseek.com" /></label>
-          <label>模型
-            <div class="assistant-model-row">
-              <input id="assistantModel" spellcheck="false" list="assistantModelOptions" autocomplete="off" placeholder="deepseek-chat" />
-              <button type="button" class="btn ghost sm" id="assistantFetchModels">获取</button>
-            </div>
-            <datalist id="assistantModelOptions"></datalist>
-            <select id="assistantModelSelect" class="assistant-model-select" hidden></select>
-          </label>
-          <label>API Key <span class="assistant-optional" id="assistantKeyOptional">本机模型可留空</span><input id="assistantApiKey" type="password" spellcheck="false" placeholder="远程服务填 sk-…；本机模型留空" /></label>
-        </div>
-        <div class="assistant-context">
-          <div class="assistant-context-head">
-            <strong>长上下文（1M）</strong>
-            <label class="switch-inline"><input type="checkbox" id="assistantLongContext" />开启</label>
+          <div class="assistant-config-title">
+            <strong>模型设置</strong>
+            <span>支持任意 OpenAI 兼容接口；配置只存本机 data/config.json</span>
           </div>
-          <p id="assistantContextHint">按模型能力自动判断；开启后支持 1M 上下文的模型会吃满，关闭则按 128K 走。</p>
+          <button type="button" class="btn ghost sm" id="assistantConfigClose">返回对话</button>
+        </div>
+        <div class="assistant-config-grid">
+          <div class="assistant-config-main">
+            <div class="assistant-presets" id="assistantPresets">
+              <button type="button" data-preset="deepseek">DeepSeek</button>
+              <button type="button" data-preset="siliconflow">硅基流动</button>
+              <button type="button" data-preset="openai">OpenAI</button>
+              <button type="button" data-preset="ollama">本机 Ollama</button>
+            </div>
+            <div class="assistant-form">
+              <label>Base URL<input id="assistantBaseUrl" spellcheck="false" placeholder="https://api.deepseek.com" /></label>
+              <label>模型
+                <div class="assistant-model-row">
+                  <input id="assistantModel" spellcheck="false" list="assistantModelOptions" autocomplete="off" placeholder="deepseek-chat" />
+                  <button type="button" class="btn ghost sm" id="assistantFetchModels">获取</button>
+                </div>
+                <datalist id="assistantModelOptions"></datalist>
+              </label>
+              <label class="assistant-key-field">API Key <span class="assistant-optional" id="assistantKeyOptional">本机模型可留空</span><input id="assistantApiKey" type="password" spellcheck="false" placeholder="远程服务填 sk-…；本机模型留空" /></label>
+            </div>
+            <div class="assistant-context">
+              <div class="assistant-context-head">
+                <strong>长上下文（1M）</strong>
+                <label class="switch-inline"><input type="checkbox" id="assistantLongContext" />开启</label>
+              </div>
+              <p id="assistantContextHint">按模型能力自动判断；开启后支持 1M 上下文的模型会吃满，关闭则按 128K 走。</p>
+            </div>
+            <div class="assistant-side-card assistant-config-tip">
+              <span class="assistant-side-label">会话与数据</span>
+              <p class="assistant-side-text">对话保存在本机 <code>data/desktop</code>，按微信 / QQ 分开；每段最多带最近 30 条上下文，超出会自动摘要压缩。换模型不会清空已有对话。</p>
+            </div>
+          </div>
+          <aside class="assistant-config-side">
+            <div class="assistant-side-card">
+              <span class="assistant-side-label">当前状态</span>
+              <strong class="assistant-side-model" id="assistantSideModel">—</strong>
+              <p class="assistant-side-text" id="assistantKeyHint">—</p>
+            </div>
+            <div class="assistant-side-card">
+              <span class="assistant-side-label">怎么填</span>
+              <ul class="assistant-side-list">
+                <li><b>DeepSeek / 硅基流动</b>：填 Base URL 和控制台生成的 Key。</li>
+                <li><b>本机 Ollama</b>：<code>http://127.0.0.1:11434/v1</code>，Key 留空。</li>
+                <li>模型名可点「获取」拉取，也可以手填。</li>
+              </ul>
+            </div>
+            <div class="assistant-side-card">
+              <span class="assistant-side-label">隐私</span>
+              <p class="assistant-side-text">正文、OCR、聊天内容会随问题发给你配置的服务商；敏感内容建议用本机 Ollama。</p>
+            </div>
+          </aside>
         </div>
         <div class="assistant-config-actions">
-          <span class="muted" id="assistantKeyHint">—</span>
           <button class="link-btn" id="assistantClearKey" type="button">清除 Key</button>
+          <span class="assistant-config-actions-gap"></span>
           <button class="btn ghost sm" id="assistantTestBtn">测试连接</button>
           <button class="btn primary sm" id="assistantSaveBtn">保存配置</button>
         </div>
-        <p class="assistant-config-note">工具返回的正文、OCR、聊天内容会随问题一起发给你配置的模型服务商；敏感内容建议使用本机 Ollama 等本地模型。</p>
       </div>
 
       <div class="assistant-notice" id="assistantNotice" hidden></div>
@@ -351,6 +392,8 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <div class="assistant-compose">
         <textarea id="assistantInput" rows="1" placeholder="例如：把上周那张座位表的原文件发我"></textarea>
         <button class="btn primary" id="assistantSend"><svg><use href="#i-send"/></svg>发送</button>
+      </div>
+        </div>
       </div>
     </section>
 
@@ -415,6 +458,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
           <div>
             <strong>索引与缓存位置</strong>
             <p id="homePath">—</p>
+            <p class="muted">默认在安装目录下的 data，不占系统盘 C:；升级、卸载都不会丢</p>
           </div>
           <button class="btn ghost sm" id="openHomeBtn">打开目录</button>
         </div>
@@ -764,6 +808,8 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <div class="changelog" id="changelogList"></div>
   </div>
 </div>
+
+<div class="assistant-conv-menu" id="assistantConvMenu" hidden></div>
 
 <script src="/app.js"></script>
 </body>

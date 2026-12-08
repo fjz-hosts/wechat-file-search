@@ -83,7 +83,7 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
    - 不再出现「下一步」「选择安装目录」「创建快捷方式」等任何向导页；
    - 自动沿用上次安装目录、快捷方式与安装范围；
    - 安装完自动启动新版本；
-5. 本地索引、设置、登录状态都在 `%APPDATA%\ChatSeek\data`，更新不会丢；
+5. 本地索引、设置、对话记录、登录状态都在安装目录下的 `data`（如 `D:\WeSeek\data`），更新不会丢；
 6. v2.0.1 起更新源按实测速度排序：优先 `gh-proxy.org`、`ghproxy.imciel.com`、`ghfast.top`，再回退 `hk.gh-proxy.com`、`gh.monlor.com`、GitHub 直连，最后才是 `gh-proxy.com`。
 
 > 首次安装仍然允许选择安装目录；只有「更新」是完全静默的。
@@ -165,9 +165,10 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 
 - 只读访问微信 / QQ 目录，不修改、不移动、不删除任何原始文件；
 - 默认不上传任何本地内容。联网只发生在「检查更新」，以及可选的数据后台（账号/反馈/匿名统计）；
-- 索引与缓存默认放程序目录 `data/`，安装版放 `%APPDATA%\ChatSeek\data`；删掉后重建即可；
+- 索引、缓存、发件箱、解密临时文件、日志都在安装目录的 `data/`（开发时是仓库 `data/`），不写系统盘；删掉后重建即可；
 - 不上传原始文件、聊天库到应用服务器；微信图片解密只在内存/临时目录进行，不注入、不修改微信进程。AI 需要原文件时只在本机准备副本并交给当前用户。
-- QQ 聊天密钥只存本机 `%APPDATA%\ChatSeek\data\config.json`，解密产物只写 `%TEMP%\ChatSeekQQ`；不修改 QQ 数据库，不上传密钥。
+- QQ 聊天密钥只存在数据目录的 `config.json`，解密与 OCR 的临时文件写 `data/temp/`；不修改 QQ 数据库，不上传密钥。
+- 开发约定：新增任何本地文件（缓存、临时文件、导出、日志、状态）都必须用 `app/paths.py` 的 `home_dir()` / `temp_dir()` / `cache_dir()` 取路径，不要再写 `%APPDATA%`、`%LOCALAPPDATA%` 或 `%TEMP%`。
 
 ## 已知限制
 
@@ -185,3 +186,4 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 2. `docs/开发与更新记录.md`：本次改了什么、为什么、涉及文件、验证方式、遗留问题。
 
 这样下次继续更新或重开对话，可以直接从这两个文件恢复上下文。
+

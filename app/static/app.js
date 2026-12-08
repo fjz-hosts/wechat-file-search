@@ -52,6 +52,8 @@ const state = {
     compactNote: '',
     config: null,
     models: [],
+    store: null,
+    menuId: '',
   },
   justUpdated: false,
   previousVersion: '',
@@ -1936,29 +1938,28 @@ function closeChangelog() {
 }
 
 /* ------------------------------------------------------------------ 内置 AI 助手 */
-const ASSISTANT_STORE = 'chatseek.assistant.v1'
+// v2：一个平台下可以有多段对话，各自有标题、置顶、重命名、删除
+const ASSISTANT_STORE = 'chatseek.assistant.v2'
+const ASSISTANT_LEGACY_STORE = 'chatseek.assistant.v1'
 let assistantRun = 0
+let assistantSeq = 0
 
 /** 助手对话按平台分开存：微信聊微信的文件，QQ 聊 QQ 的文件，互不串线 */
 function assistantStoreKey(platform = state.platform) {
   return `${ASSISTANT_STORE}.${platform === 'qq' ? 'qq' : 'wechat'}`
 }
 
-/** 旧版只有一份共用的对话记录，默认归到微信；QQ 从空白开始 */
-function assistantMigrateLegacy() {
-  try {
-    const legacy = localStorage.getItem(ASSISTANT_STORE)
-    if (!legacy) return
-    const wechatKey = assistantStoreKey('wechat')
-    if (!localStorage.getItem(wechatKey)) localStorage.setItem(wechatKey, legacy)
-    localStorage.removeItem(ASSISTANT_STORE)
-  } catch {
-    /* 本地存储不可用就跳过 */
-  }
+function assistantLegacyKey(platform = state.platform) {
+  return `${ASSISTANT_LEGACY_STORE}.${platform === 'qq' ? 'qq' : 'wechat'}`
 }
 
-/** 切换平台：停掉正在生成的回答，把对话换成目标平台自己的那一份 */
-function resetAssistantForPlatform(platform = state.platform) {
+function assistantNewId() {
+  assistantSeq += 1
+  return `c${Date.now().toString(36)}${assistantSeq.toString(36)}`
+}
+
+/** 停掉正在生成的回答：作废这一轮，避免它写进刚切过去的另一段对话 */
+function assistantStopRun() {
   assistantRun += 1
   if (state.assistant.abort) {
     try {
@@ -1971,7 +1972,347 @@ function resetAssistantForPlatform(platform = state.platform) {
   state.assistant.busy = false
   state.assistant.pending = false
   state.assistant.current = null
+  const btn = $('#assistantSend')
+  if (btn) {
+    btn.disabled = false
+    btn.classList.remove('stop')
+    btn.textContent = '发送'
+  }
+}
+
+const ASSISTANT_UNTITLED = '新对话'
+
+function assistantCleanMessage(item) {
+  if (!item || (item.role !== 'user' && item.role !== 'assistant') || typeof item.content !== 'string') return null
+  return {
+    role: item.role,
+    content: item.content,
+    error: Boolean(item.error),
+    trace: Array.isArray(item.trace) ? item.trace.slice(0, 12) : [],
+    files: Array.isArray(item.files) ? item.files.slice(0, 20) : [],
+  }
+}
+
+function assistantNewConversation(store, title = '', messages = []) {
+  const now = Date.now()
+  const conv = {
+    id: assistantNewId(),
+    title: title || ASSISTANT_UNTITLED,
+    pinned: false,
+    createdAt: now,
+    updatedAt: now,
+    summary: '',
+    summaryUpTo: 0,
+    messages: messages.map(assistantCleanMessage).filter(Boolean).slice(-30),
+  }
+  if (store) store.conversations.unshift(conv)
+  return conv
+}
+
+function assistantEmptyStore() {
+  return { version: 2, activeId: '', conversations: [] }
+}
+
+/** 旧版只存了一份对话（可能还带摘要），升级后归成一段「之前的对话」 */
+function assistantMigrateLegacy(platform = state.platform) {
+  try {
+    let rawText = localStorage.getItem(assistantLegacyKey(platform)) || ''
+    localStorage.removeItem(assistantLegacyKey(platform))
+    // 最早的一版只有一份不带平台后缀的记录，默认归到微信
+    if (!rawText && platform !== 'qq') {
+      rawText = localStorage.getItem(ASSISTANT_LEGACY_STORE) || ''
+      localStorage.removeItem(ASSISTANT_LEGACY_STORE)
+    }
+    const raw = JSON.parse(rawText || 'null')
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.messages) ? raw.messages : [])
+    if (!list.length) return null
+    const first = list.find((item) => item && item.role === 'user' && typeof item.content === 'string')
+    const title = first ? assistantLocalTitle(first.content) : '之前的对话'
+    const store = assistantEmptyStore()
+    const conv = assistantNewConversation(store, title, list)
+    if (raw && !Array.isArray(raw)) {
+      conv.summary = typeof raw.summary === 'string' ? raw.summary : ''
+      conv.summaryUpTo = Math.max(0, Number(raw.summaryUpTo) || 0)
+    }
+    store.activeId = conv.id
+    return store
+  } catch {
+    return null
+  }
+}
+
+function assistantLoadStore(platform = state.platform) {
+  let store = null
+  try {
+    const raw = localStorage.getItem(assistantStoreKey(platform))
+    if (raw) store = JSON.parse(raw)
+  } catch {
+    store = null
+  }
+  if (!store || !Array.isArray(store.conversations)) store = assistantMigrateLegacy(platform)
+  if (!store) store = assistantEmptyStore()
+  store.conversations = store.conversations
+    .filter((item) => item && typeof item.id === 'string')
+    .map((item) => ({
+      id: item.id,
+      title: String(item.title || '').trim() || ASSISTANT_UNTITLED,
+      pinned: Boolean(item.pinned),
+      createdAt: Number(item.createdAt) || Date.now(),
+      updatedAt: Number(item.updatedAt) || Number(item.createdAt) || Date.now(),
+      summary: typeof item.summary === 'string' ? item.summary : '',
+      summaryUpTo: Math.max(0, Number(item.summaryUpTo) || 0),
+      messages: Array.isArray(item.messages) ? item.messages.map(assistantCleanMessage).filter(Boolean).slice(-30) : [],
+    }))
+  if (!store.conversations.some((item) => item.id === store.activeId)) {
+    store.activeId = store.conversations[0] ? store.conversations[0].id : ''
+  }
+  return store
+}
+
+function assistantCurrentConversation() {
+  const store = state.assistant.store
+  if (!store) return null
+  return store.conversations.find((item) => item.id === store.activeId) || null
+}
+
+function assistantPersist() {
+  try {
+    const store = state.assistant.store
+    if (store) localStorage.setItem(assistantStoreKey(), JSON.stringify(store))
+  } catch {
+    /* 本地存储满了也不影响对话 */
+  }
+}
+
+function assistantLocalTitle(text) {
+  let line = String(text || '').replace(/\s+/g, ' ').trim()
+  line = line.replace(/^(你好[，,。!！\s]*|请问[，,\s]*|帮我|帮忙|麻烦|能不能|可以|请)/, '')
+  line = line.replace(/^[，,。.!！?？、\s]+|[，,。.!！?？、\s]+$/g, '')
+  return (line || ASSISTANT_UNTITLED).slice(0, 16)
+}
+
+function assistantTimeLabel(ts) {
+  const time = Number(ts) || 0
+  if (!time) return ''
+  const date = new Date(time)
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const sameDay = date.toDateString() === now.toDateString()
+  if (sameDay) return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const yesterday = new Date(now.getTime() - 86400000)
+  if (date.toDateString() === yesterday.toDateString()) return '昨天'
+  if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日`
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`
+}
+
+function assistantSortedConversations() {
+  const store = state.assistant.store
+  if (!store) return []
+  return [...store.conversations].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
+    return (b.updatedAt || 0) - (a.updatedAt || 0)
+  })
+}
+
+function renderAssistantConversations() {
+  const box = $('#assistantConvList')
+  if (!box) return
+  const store = state.assistant.store
+  if (!store || !store.conversations.length) {
+    box.innerHTML = '<div class="assistant-conv-empty">还没有对话</div>'
+    box.dataset.sig = ''
+    return
+  }
+  // 流式回答时 renderAssistant 会被频繁调用：内容没变就不重建列表，避免闪烁
+  const signature = JSON.stringify([
+    store.activeId,
+    state.assistant.menuId || '',
+    assistantSortedConversations().map((item) => [item.id, item.title, item.pinned, item.updatedAt, item.messages.length]),
+  ])
+  if (box.dataset.sig === signature) return
+  box.dataset.sig = signature
+  const menuId = state.assistant.menuId || ''
+  box.innerHTML = assistantSortedConversations()
+    .map((conv) => {
+      const active = conv.id === store.activeId
+      const menu = menuId === conv.id
+      return `<article class="assistant-conv ${active ? 'active' : ''}${menu ? ' menu-open' : ''}" data-conv-id="${esc(conv.id)}">
+        <button type="button" class="assistant-conv-open" data-conv-open="${esc(conv.id)}" title="${esc(conv.title)}">
+          <span class="assistant-conv-title">${conv.pinned ? `<span class="assistant-conv-pin" title="已置顶">${convMenuIcon('pin')}</span>` : ''}${esc(conv.title)}</span>
+        </button>
+        <button type="button" class="assistant-conv-more" data-conv-menu="${esc(conv.id)}" title="更多操作" aria-label="更多操作">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.2" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.8" cy="8" r="1.15"/></svg>
+        </button>
+      </article>`
+    })
+    .join('')
+}
+
+const CONV_MENU_ICONS = {
+  rename: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/>',
+  unpin: '<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/><path d="M3 3l18 18"/>',
+  trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/>',
+}
+
+function convMenuIcon(name) {
+  return `<svg class="conv-menu-icon" viewBox="0 0 24 24" aria-hidden="true">${CONV_MENU_ICONS[name] || ''}</svg>`
+}
+
+function hideConvMenu() {
+  const el = $('#assistantConvMenu')
+  if (el) {
+    el.hidden = true
+    el.innerHTML = ''
+  }
+}
+
+function assistantCloseConvMenu() {
+  hideConvMenu()
+  if (state.assistant.menuId) {
+    state.assistant.menuId = ''
+    renderAssistantConversations()
+  }
+}
+
+function assistantOpenConvMenu(id, anchor) {
+  const store = state.assistant.store
+  const conv = store && store.conversations.find((item) => item.id === id)
+  const el = $('#assistantConvMenu')
+  if (!conv || !el || !anchor) return
+  el.innerHTML = `
+    <button type="button" role="menuitem" data-conv-rename="${esc(id)}">${convMenuIcon('rename')}<span>重命名</span></button>
+    <button type="button" role="menuitem" data-conv-pin="${esc(id)}">${convMenuIcon(conv.pinned ? 'unpin' : 'pin')}<span>${conv.pinned ? '取消置顶' : '置顶'}</span></button>
+    <button type="button" role="menuitem" class="danger" data-conv-delete="${esc(id)}">${convMenuIcon('trash')}<span>删除</span></button>`
+  el.hidden = false
+  el.style.visibility = 'hidden'
+  const rect = anchor.getBoundingClientRect()
+  const box = el.getBoundingClientRect()
+  // 和 DeepSeek 一样从三点按钮的左下方向右下方展开，允许盖到聊天区上
+  let left = rect.left - 4
+  let top = rect.bottom + 5
+  if (top + box.height > window.innerHeight - 8) top = Math.max(8, rect.top - box.height - 6)
+  left = Math.max(8, Math.min(left, window.innerWidth - box.width - 8))
+  el.style.left = `${Math.round(left)}px`
+  el.style.top = `${Math.round(top)}px`
+  el.style.visibility = ''
+  state.assistant.menuId = id
+  renderAssistantConversations()
+}
+
+function assistantActivateConversation(id) {
+  const store = state.assistant.store
+  if (!store) return
+  const conv = store.conversations.find((item) => item.id === id)
+  if (!conv) return
+  // 正在生成的回答属于旧对话，切走就停掉，避免写进新对话
+  if (store.activeId !== id && state.assistant.busy) assistantStopRun()
+  store.activeId = id
+  state.assistant.menuId = ''
   state.assistant.compactNote = ''
+  state.assistant.summary = conv.summary || ''
+  state.assistant.summaryUpTo = Math.min(conv.messages.length, Math.max(0, conv.summaryUpTo || 0))
+  state.assistant.messages = conv.messages.slice(-30)
+  assistantPersist()
+  renderAssistant()
+}
+
+async function assistantAutoTitle(convId, text) {
+  const store = state.assistant.store
+  if (!store) return
+  const conv = store.conversations.find((item) => item.id === convId)
+  if (!conv) return
+  const previous = conv.title
+  const request = () => api('/api/agent/title', {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  })
+  try {
+    // 刚结束正文生成时模型接口偶尔还在忙，先等半秒；失败再补一次
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    let data = await request()
+    if (data && data.local && data.reason && data.reason !== 'no_key') {
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      if (conv.title !== previous) return
+      data = await request()
+    }
+    const title = data && data.ok !== false ? String(data.title || '').trim() : ''
+    if (!title) return
+    // 用户在等待期间自己改过名字，就不覆盖
+    if (conv.title !== previous) return
+    conv.title = title.slice(0, 24)
+    conv.updatedAt = conv.updatedAt || Date.now()
+    assistantPersist()
+    renderAssistantConversations()
+  } catch {
+    /* 起名失败保留原标题，不影响对话 */
+  }
+}
+
+function assistantRenameConversation(id) {
+  const store = state.assistant.store
+  const conv = store && store.conversations.find((item) => item.id === id)
+  if (!conv) return
+  const value = window.prompt('重命名这个对话', conv.title)
+  if (value === null) return
+  const title = String(value).trim().slice(0, 40)
+  if (!title) {
+    toast('标题不能为空', 'error')
+    return
+  }
+  conv.title = title
+  conv.updatedAt = Date.now()
+  state.assistant.menuId = ''
+  assistantPersist()
+  renderAssistantConversations()
+  toast('已重命名')
+}
+
+function assistantTogglePin(id) {
+  const store = state.assistant.store
+  const conv = store && store.conversations.find((item) => item.id === id)
+  if (!conv) return
+  conv.pinned = !conv.pinned
+  state.assistant.menuId = ''
+  assistantPersist()
+  renderAssistantConversations()
+  toast(conv.pinned ? '已置顶' : '已取消置顶')
+}
+
+function assistantDeleteConversation(id) {
+  const store = state.assistant.store
+  if (!store) return
+  const conv = store.conversations.find((item) => item.id === id)
+  if (!conv) return
+  if (!window.confirm(`删除对话「${conv.title}」？\n只删除本机的对话记录，不会动微信 / QQ 里的文件。`)) return
+  if (store.activeId === id && state.assistant.busy) assistantStopRun()
+  store.conversations = store.conversations.filter((item) => item.id !== id)
+  state.assistant.menuId = ''
+  if (store.activeId === id) {
+    const next = assistantSortedConversations()[0]
+    if (next) {
+      store.activeId = next.id
+      state.assistant.summary = next.summary || ''
+      state.assistant.summaryUpTo = Math.min(next.messages.length, Math.max(0, next.summaryUpTo || 0))
+      state.assistant.messages = next.messages.slice(-30)
+    } else {
+      const blank = assistantNewConversation(store)
+      store.activeId = blank.id
+      state.assistant.summary = ''
+      state.assistant.summaryUpTo = 0
+      state.assistant.messages = []
+    }
+  }
+  assistantPersist()
+  renderAssistant()
+  toast('对话已删除')
+}
+
+/** 切换平台：停掉正在生成的回答，把对话换成目标平台自己的那一份 */
+function resetAssistantForPlatform(platform = state.platform) {
+  assistantStopRun()
+  state.assistant.compactNote = ''
+  state.assistant.menuId = ''
   state.assistant.loaded = true
   state.assistant.messages = assistantLoadMessages(platform)
   renderAssistant()
@@ -2021,6 +2362,11 @@ function assistantUpdateKeyHint(data) {
     else hint.textContent = '远程模型：需要填写 API Key'
   }
   if (optional) optional.textContent = local ? '本机可留空' : '远程必填'
+  const sideModel = $('#assistantSideModel')
+  if (sideModel) {
+    const current = (data && data.model) || (($('#assistantModel') || {}).value || '').trim()
+    sideModel.textContent = current || '尚未选择模型'
+  }
 }
 
 /* ---------------- 上下文预算 / 1M 开关 ---------------- */
@@ -2115,9 +2461,7 @@ async function loadAssistantModels(showToast = false) {
     const current = $('#assistantModel')
     if (current && !current.value.trim() && data.models.length) current.value = data.models[0]
     const cfg = state.assistant.config || {}
-    assistantUpdateKeyHint({ local: data.local, has_key: cfg.has_key, key_masked: cfg.key_masked })
-    const hint = $('#assistantKeyHint')
-    if (hint) hint.textContent = `已识别 ${data.models.length} 个模型，可直接下拉选择${data.local ? '；本机模型 Key 可留空' : ''}`
+    assistantUpdateKeyHint({ local: data.local, has_key: cfg.has_key, key_masked: cfg.key_masked, model: cfg.model })
     if (showToast) toast(`已识别 ${data.models.length} 个模型`)
   } catch (error) {
     if (showToast) toast(error.message || '读取模型列表失败', 'error')
@@ -2131,48 +2475,35 @@ async function loadAssistantModels(showToast = false) {
 }
 
 function assistantLoadMessages(platform = state.platform) {
-  try {
-    const key = assistantStoreKey(platform)
-    let rawText = localStorage.getItem(key)
-    if (!rawText) {
-      assistantMigrateLegacy()
-      rawText = localStorage.getItem(key)
-    }
-    const raw = JSON.parse(rawText || 'null')
-    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.messages) ? raw.messages : [])
-    state.assistant.summary = raw && !Array.isArray(raw) && typeof raw.summary === 'string' ? raw.summary : ''
-    state.assistant.summaryUpTo = raw && !Array.isArray(raw) ? Math.max(0, Number(raw.summaryUpTo) || 0) : 0
-    if (state.assistant.summaryUpTo > list.length) state.assistant.summaryUpTo = 0
-    return list
-      .filter((item) => item && (item.role === 'user' || item.role === 'assistant') && typeof item.content === 'string')
-      .slice(-30)
-      .map((item) => ({
-        role: item.role,
-        content: item.content,
-        error: Boolean(item.error),
-        trace: Array.isArray(item.trace) ? item.trace.slice(0, 12) : [],
-        files: Array.isArray(item.files) ? item.files.slice(0, 20) : [],
-      }))
-  } catch {
-    return []
+  const store = assistantLoadStore(platform)
+  state.assistant.store = store
+  let conv = store.conversations.find((item) => item.id === store.activeId)
+  if (!conv) {
+    conv = assistantNewConversation(store)
+    store.activeId = conv.id
   }
+  state.assistant.summary = conv.summary || ''
+  state.assistant.summaryUpTo = Math.min(conv.messages.length, Math.max(0, conv.summaryUpTo || 0))
+  assistantPersist()
+  return conv.messages.slice(-30)
 }
 
 function assistantSaveMessages() {
-  try {
-    const all = state.assistant.messages
-    const keep = all.slice(-30)
-    const cut = Math.max(0, all.length - keep.length)
-    const payload = {
-      messages: keep,
-      summary: state.assistant.summary || '',
-      // 被截掉的部分已经在摘要里了，游标跟着前移
-      summaryUpTo: Math.max(0, Math.min(keep.length, (state.assistant.summaryUpTo || 0) - cut)),
-    }
-    localStorage.setItem(assistantStoreKey(), JSON.stringify(payload))
-  } catch {
-    /* 本地存储满了也不影响对话 */
+  const conv = assistantCurrentConversation()
+  if (!conv) return
+  const all = state.assistant.messages
+  const keep = all.slice(-30)
+  const cut = Math.max(0, all.length - keep.length)
+  conv.messages = keep
+  conv.summary = state.assistant.summary || ''
+  // 被截掉的部分已经在摘要里了，游标跟着前移
+  conv.summaryUpTo = Math.max(0, Math.min(keep.length, (state.assistant.summaryUpTo || 0) - cut))
+  conv.updatedAt = Date.now()
+  if (!conv.title || conv.title === ASSISTANT_UNTITLED) {
+    const first = keep.find((item) => item.role === 'user' && item.content)
+    if (first) conv.title = assistantLocalTitle(first.content)
   }
+  assistantPersist()
 }
 
 function assistantFileCards(files) {
@@ -2228,6 +2559,8 @@ function assistantBubble(message) {
 function renderAssistant() {
   const wrap = $('#assistantMsgs')
   const empty = $('#assistantEmpty')
+  if (!state.assistant.menuId) hideConvMenu()
+  renderAssistantConversations()
   if (!wrap) return
   const messages = state.assistant.messages || []
   const current = state.assistant.current
@@ -2285,11 +2618,34 @@ async function loadAssistantConfig() {
 function assistantShowConfig(show) {
   const panel = $('#assistantConfig')
   if (!panel) return
-  panel.hidden = show === undefined ? !panel.hidden : !show
-  if (!panel.hidden) {
-    const base = $('#assistantBaseUrl')
-    if (base) base.focus()
+  const visible = show === undefined ? panel.hidden : Boolean(show)
+  panel.hidden = !visible
+  const layout = panel.closest('.assistant-layout')
+  if (layout) layout.classList.toggle('config-open', visible)
+  const toggle = $('#assistantConfigBtn')
+  if (toggle) toggle.classList.toggle('is-on', visible)
+  if (visible) {
     if (state.assistant.config && !state.assistant.models.length) loadAssistantModels(false)
+  }
+}
+
+function assistantSetSidebarCollapsed(collapsed, persist = true) {
+  const layout = document.querySelector('#view-assistant .assistant-layout')
+  if (!layout) return
+  layout.classList.toggle('sidebar-collapsed', collapsed)
+  const view = document.querySelector('#view-assistant')
+  if (view) view.classList.toggle('assistant-sidebar-collapsed', collapsed)
+  const btn = $('#assistantSidebarToggle')
+  if (btn) {
+    btn.title = collapsed ? '展开对话列表' : '收起对话列表'
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true')
+  }
+  if (persist) {
+    try {
+      localStorage.setItem('chatseek.assistant.sidebar', collapsed ? '1' : '0')
+    } catch {
+      /* 存储不可用时只影响记忆 */
+    }
   }
 }
 
@@ -2391,6 +2747,16 @@ async function sendAssistant(presetText) {
     input.style.height = ''
   }
   const runId = ++assistantRun
+  if (!state.assistant.store) assistantLoadMessages()
+  let conversation = assistantCurrentConversation()
+  if (!conversation && state.assistant.store) {
+    // 极端情况下（对话全被删掉）也要保证这一条能存下来
+    conversation = assistantNewConversation(state.assistant.store)
+    state.assistant.store.activeId = conversation.id
+    state.assistant.summary = ''
+    state.assistant.summaryUpTo = 0
+  }
+  const autoTitleId = conversation && conversation.title === ASSISTANT_UNTITLED ? conversation.id : ''
   state.assistant.messages.push({ role: 'user', content: text })
   state.assistant.busy = true
   state.assistant.pending = true
@@ -2502,6 +2868,8 @@ async function sendAssistant(presetText) {
     }
     assistantSaveMessages()
     renderAssistant()
+    // 像 DeepSeek 一样：等这轮回答结束再请模型起标题，避免和正文抢同一路接口
+    if (autoTitleId) assistantAutoTitle(autoTitleId, text)
     if (button) {
       button.disabled = false
       button.classList.remove('stop')
@@ -2579,14 +2947,31 @@ function applyAssistantCompact(info) {
   assistantSaveMessages()
 }
 
+/** 新对话：不删旧的，直接开一段新的；已经有空会话就复用它 */
 function clearAssistant() {
+  const store = state.assistant.store || assistantLoadStore()
+  state.assistant.store = store
+  if (state.assistant.busy) assistantStopRun()
+  const blank = store.conversations.find(
+    (item) => !item.messages.length && !item.pinned && item.title === ASSISTANT_UNTITLED,
+  )
+  if (blank) {
+    store.activeId = blank.id
+  } else {
+    const conv = assistantNewConversation(store)
+    store.activeId = conv.id
+  }
   state.assistant.messages = []
   state.assistant.summary = ''
   state.assistant.summaryUpTo = 0
   state.assistant.compactNote = ''
   state.assistant.pending = false
-  assistantSaveMessages()
+  state.assistant.current = null
+  state.assistant.menuId = ''
+  assistantPersist()
   renderAssistant()
+  const input = $('#assistantInput')
+  if (input) input.focus()
   toast('已开始新对话')
 }
 
@@ -2653,7 +3038,7 @@ function renderAgentQuick(data) {
     </div>
     <h3 class="agent-h3">三步完成</h3>
     <ol class="agent-steps">
-      <li>点下方 <strong>同步 MCP 与技能</strong>：把 <code>chatseek_mcp.py</code> 放到 <code>${esc(mcp.path || '%LOCALAPPDATA%\\ChatSeek\\mcp\\chatseek_mcp.py')}</code>，并把新版 <code>SKILL.md</code> 同步到已安装的技能目录。</li>
+      <li>点下方 <strong>同步 MCP 与技能</strong>：把 <code>chatseek_mcp.py</code> 放到 <code>${esc(mcp.path || '数据目录\\mcp\\chatseek_mcp.py')}</code>，并把新版 <code>SKILL.md</code> 同步到已安装的技能目录。</li>
       <li>完全退出并重启 Trae / DeepSeek Harness，让 MCP 与技能重新加载。</li>
       <li>在对话框输入 <code>/chatseek 帮我查最近 30 天的图片</code>，或直接说“把上周的报价单原文件发我”。</li>
     </ol>
@@ -2905,7 +3290,22 @@ function bindEvents() {
 
   // 内置 AI 助手
   $('#assistantConfigBtn').addEventListener('click', () => assistantShowConfig())
-  $('#assistantClearBtn').addEventListener('click', clearAssistant)
+  $('#assistantConfigClose').addEventListener('click', () => assistantShowConfig(false))
+  $('#assistantNewChatBtn').addEventListener('click', clearAssistant)
+  $('#assistantNewChatHead').addEventListener('click', clearAssistant)
+  const sidebarSaved = (() => {
+    try {
+      return localStorage.getItem('chatseek.assistant.sidebar') === '1'
+    } catch {
+      return false
+    }
+  })()
+  assistantSetSidebarCollapsed(sidebarSaved, false)
+  $('#assistantSidebarToggle').addEventListener('click', () => {
+    const layout = document.querySelector('#view-assistant .assistant-layout')
+    const collapsed = !(layout && layout.classList.contains('sidebar-collapsed'))
+    assistantSetSidebarCollapsed(collapsed)
+  })
   $('#assistantSaveBtn').addEventListener('click', () => saveAssistantConfig(true))
   $('#assistantTestBtn').addEventListener('click', testAssistantConfig)
   $('#assistantClearKey').addEventListener('click', async () => {
@@ -2924,12 +3324,7 @@ function bindEvents() {
   })
   $('#assistantSend').addEventListener('click', () => sendAssistant())
   $('#assistantFetchModels').addEventListener('click', () => loadAssistantModels(true))
-  $('#assistantModelSelect').addEventListener('change', (event) => {
-    const value = event.target.value
-    if (!value) return
-    const input = $('#assistantModel')
-    if (input) input.value = value
-  })
+  $('#assistantModel').addEventListener('input', () => assistantUpdateKeyHint())
   $('#assistantBaseUrl').addEventListener('input', () => assistantUpdateKeyHint())
   $('#assistantBaseUrl').addEventListener('change', () => {
     assistantUpdateKeyHint()
@@ -2968,6 +3363,31 @@ function bindEvents() {
     btn.addEventListener('click', () => sendAssistant(btn.dataset.suggest || btn.textContent))
   })
   document.addEventListener('click', async (event) => {
+    const menuBtn = event.target.closest('[data-conv-menu]')
+    if (menuBtn) {
+      const id = menuBtn.dataset.convMenu || ''
+      if (state.assistant.menuId === id) assistantCloseConvMenu()
+      else assistantOpenConvMenu(id, menuBtn)
+      return
+    }
+    const openConv = event.target.closest('[data-conv-open]')
+    if (openConv) return assistantActivateConversation(openConv.dataset.convOpen || '')
+    const renameBtn = event.target.closest('[data-conv-rename]')
+    if (renameBtn) {
+      hideConvMenu()
+      return assistantRenameConversation(renameBtn.dataset.convRename || '')
+    }
+    const pinBtn = event.target.closest('[data-conv-pin]')
+    if (pinBtn) {
+      hideConvMenu()
+      return assistantTogglePin(pinBtn.dataset.convPin || '')
+    }
+    const deleteBtn = event.target.closest('[data-conv-delete]')
+    if (deleteBtn) {
+      hideConvMenu()
+      return assistantDeleteConversation(deleteBtn.dataset.convDelete || '')
+    }
+    if (state.assistant.menuId) assistantCloseConvMenu()
     const openBtn = event.target.closest('[data-assistant-open]')
     if (openBtn) return openFile(Number(openBtn.dataset.assistantOpen))
     const revealBtn = event.target.closest('[data-assistant-reveal]')
@@ -2977,6 +3397,11 @@ function bindEvents() {
       const ok = await copyText(copyBtn.dataset.assistantCopy || '')
       toast(ok ? '路径已复制' : '复制失败', ok ? 'ok' : 'error')
     }
+  })
+  window.addEventListener('resize', () => assistantCloseConvMenu())
+  document.addEventListener('scroll', () => assistantCloseConvMenu(), true)
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') assistantCloseConvMenu()
   })
   $('#updateHide').addEventListener('click', () => {
     state.updateHidden = true

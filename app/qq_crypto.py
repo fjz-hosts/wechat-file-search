@@ -16,6 +16,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from . import paths
+
 try:
     from Crypto.Cipher import AES
 except Exception:  # pragma: no cover
@@ -219,9 +221,8 @@ def quick_check(path: str | Path) -> str:
 
 
 def cache_dir() -> Path:
-    base = Path(tempfile.gettempdir()) / "ChatSeekQQ"
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    """解密产物：放在安装目录 data\\temp\\qq，不占系统盘 TEMP。"""
+    return paths.temp_dir("qq")
 
 
 def clear_cache() -> None:

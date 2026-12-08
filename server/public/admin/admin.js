@@ -710,26 +710,6 @@
       }
     })
 
-    $('#nu-create').addEventListener('click', async () => {
-      try {
-        const data = await api('/api/admin/users', {
-          method: 'POST',
-          body: {
-            email: $('#nu-email').value.trim(),
-            username: $('#nu-username').value.trim(),
-            password: $('#nu-password').value,
-          },
-        })
-        toast(`已创建用户 ${data.user.username}`)
-        $('#nu-email').value = ''
-        $('#nu-username').value = ''
-        $('#nu-password').value = ''
-        await loadUsers()
-      } catch (error) {
-        toast(error.message)
-      }
-    })
-
     $('#fb-list').addEventListener('click', async (event) => {      const button = event.target.closest('button[data-act]')
       if (!button) return
       const { act, id } = button.dataset

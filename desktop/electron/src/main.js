@@ -23,29 +23,119 @@ const ROOT_DIR = path.resolve(__dirname, '..', '..', '..')
 
 app.setAppUserModelId(APP_ID)
 app.setName(APP_NAME)
-// 桌面端日志 / 更新缓存放 %APPDATA%\ChatSeek；业务索引放 %APPDATA%\ChatSeek\data（开发时放仓库 data）
-const userDataDir = process.env.WXS_DESKTOP_USERDATA || path.join(app.getPath('appData'), APP_NAME)
-// 旧版叫 WeSeek / 微信附件检索：首次启动时把旧目录整体搬过来，索引、设置、登录状态都不丢
-try {
-  const appData = app.getPath('appData')
-  for (const legacyName of ['WeSeek', '微信附件检索']) {
-    const legacy = path.join(appData, legacyName)
-    if (!fs.existsSync(userDataDir) && fs.existsSync(legacy)) {
-      fs.renameSync(legacy, userDataDir)
-      break
+
+// 所有本地数据都放「用户选定的安装目录」下，不再默认写系统盘 C:。
+// 安装版：<安装目录>\data（例如 D:\WeSeek\data）
+//   ├─ index.db / config.json / outbox / media / cache  ← 业务数据
+//   ├─ desktop\  ← Electron 的 localStorage、缓存、登录态
+//   ├─ logs\     ← desktop.log / server.log
+//   └─ update-cache\ ← 自动更新下载的安装包
+// 开发时仍放仓库 data/。
+const INSTALL_DIR = app.isPackaged ? path.dirname(process.resourcesPath) : ROOT_DIR
+const DATA_ROOT = process.env.WXS_DATA_ROOT || path.join(INSTALL_DIR, 'data')
+const userDataDir = process.env.WXS_DESKTOP_USERDATA || path.join(DATA_ROOT, 'desktop')
+
+function copyDirContents(from, to) {  fs.mkdirSync(to, { recursive: true })
+  let entries = []
+  try {
+    entries = fs.readdirSync(from, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const source = path.join(from, entry.name)
+    const target = path.join(to, entry.name)
+    if (fs.existsSync(target)) continue
+    try {
+      fs.renameSync(source, target)
+    } catch {
+      // 跨盘符时 rename 会失败，退回复制后删除
+      try {
+        fs.cpSync(source, target, { recursive: true, force: false, errorOnExist: false })
+        fs.rmSync(source, { recursive: true, force: true })
+      } catch {
+        /* 占用中的文件先留在原地，下次启动再搬 */
+      }
     }
   }
-} catch {
-  /* 迁移失败就按全新安装继续，不影响启动 */
 }
-app.setPath('userData', userDataDir)
 
-const LOG_DIR = path.join(userDataDir, 'logs')
+// 安装器升级时会先把 data 挪到同级目录（<安装目录>-data），避免旧卸载器
+// RMDir /r $INSTDIR 把用户数据一起删掉；这里负责把它合并回来，也能兜住中断的升级。
+const SIBLING_DATA = `${INSTALL_DIR}-data`
+function restoreSiblingData() {
+  for (const candidate of [SIBLING_DATA, `${SIBLING_DATA}-legacy`]) {
+    if (!fs.existsSync(candidate)) continue
+    if (!fs.existsSync(DATA_ROOT)) {
+      try {
+        fs.renameSync(candidate, DATA_ROOT)
+        continue
+      } catch {
+        /* 跨盘或占用时退回复制 */
+      }
+    }
+    copyDirContents(candidate, DATA_ROOT)
+    try {
+      fs.rmSync(candidate, { recursive: true, force: true })
+    } catch {
+      /* 下次再合并 */
+    }
+  }
+}
+
+// 旧版本把数据放在 %APPDATA%\ChatSeek（以及更早的 WeSeek / 微信附件检索）：
+// 首次启动整体搬到安装目录，C 盘不再保留第二份。
+function migrateLegacyHome() {
+  const marker = path.join(DATA_ROOT, '.home-migrated')
+  if (fs.existsSync(marker)) return
+  const legacyRoots = []
+  try {
+    const appData = app.getPath('appData')
+    for (const name of ['ChatSeek', 'WeSeek', '微信附件检索']) {
+      legacyRoots.push(path.join(appData, name))
+    }
+  } catch {
+    return
+  }
+  for (const legacyRoot of legacyRoots) {
+    if (!fs.existsSync(legacyRoot)) continue
+    if (path.resolve(legacyRoot).toLowerCase() === path.resolve(DATA_ROOT).toLowerCase()) continue
+    try {
+      const business = path.join(legacyRoot, 'data')
+      if (fs.existsSync(business)) copyDirContents(business, DATA_ROOT)
+      const legacyLogs = path.join(legacyRoot, 'logs')
+      if (fs.existsSync(legacyLogs)) copyDirContents(legacyLogs, LOG_DIR)
+      // 其余是 Electron 自己的状态：登录态、localStorage、窗口位置
+      copyDirContents(legacyRoot, userDataDir)
+      fs.rmSync(legacyRoot, { recursive: true, force: true })
+      try {
+        fs.writeFileSync(marker, legacyRoot, 'utf8')
+      } catch {
+        /* 标记写不了也不影响使用 */
+      }
+    } catch {
+      /* 迁移失败就按现有数据继续，不影响启动 */
+    }
+    break
+  }
+}
+
+const LOG_DIR = path.join(DATA_ROOT, 'logs')
 const LOG_FILE = path.join(LOG_DIR, 'desktop.log')
 const STATE_FILE = path.join(userDataDir, 'window.json')
-// 索引与缓存：安装版放 %APPDATA%\ChatSeek\data（升级、卸载都不影响），
+const UPDATE_CACHE_DIR = path.join(DATA_ROOT, 'update-cache')
+// 索引与缓存：安装版放 <安装目录>\data（升级、卸载都不影响），
 // 开发时放仓库 data/，便于随项目清理。
-const BUSINESS_HOME = app.isPackaged ? path.join(userDataDir, 'data') : path.join(ROOT_DIR, 'data')
+const BUSINESS_HOME = DATA_ROOT
+
+restoreSiblingData()
+migrateLegacyHome()
+app.setPath('userData', userDataDir)
+try {
+  fs.mkdirSync(userDataDir, { recursive: true })
+} catch {
+  /* 目录不可写时 Electron 会自行报错 */
+}
 
 function prepareLog() {
   try {
@@ -237,6 +327,7 @@ async function openMain() {
 function initUpdater() {
   if (updater || !mainWindow) return
   updater = new UpdateManager({
+    cacheDir: UPDATE_CACHE_DIR,
     onState: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:state', state)

@@ -29,7 +29,7 @@ if (-not ($OnlyElectron -or $SkipBackend)) {
 Write-Host ">>> [2/2] 打包桌面安装包（electron-builder）..."
 Push-Location "desktop\electron"
 try {
-    & npx electron-builder --win nsis --x64 --publish never
+    & npx electron-builder --win nsis --x64 --publish never "--config.electronDist=node_modules/electron/dist"
     if ($LASTEXITCODE -ne 0) { throw "electron-builder 打包失败" }
 } finally {
     Pop-Location

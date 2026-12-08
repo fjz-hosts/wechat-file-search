@@ -223,8 +223,13 @@ def resolve_home(dev: Path | None = None, install: Path | None = None) -> str | 
         candidates.append(dev / "data")
     if install:
         candidates.append(install / "data")
-    # 桌面版的数据目录在 %APPDATA%\ChatSeek\data，必须排在 %LOCALAPPDATA% 前面，
-    # 否则 MCP 拉起的后端会读到另一份空索引 / 空配置
+    # 安装版的数据目录在 <安装目录>\data（例如 D:\WeSeek\data），优先于任何
+    # %APPDATA% / %LOCALAPPDATA% 旧位置，避免 C 盘再存一份
+    for found in candidate_installs():
+        candidates.append(found / "data")
+        # 安装器升级时暂存的同级目录，应用还没启动也先读它
+        candidates.append(found.parent / f"{found.name}-data")
+    # 旧版本放在 %APPDATA%\ChatSeek\data，只作为迁移前的兜底
     appdata = os.environ.get("APPDATA") or ""
     local = os.environ.get("LOCALAPPDATA") or ""
     if appdata:
@@ -245,11 +250,13 @@ def resolve_home(dev: Path | None = None, install: Path | None = None) -> str | 
     for item in candidates:
         if (item / "index.db").is_file() or (item / "config.json").is_file():
             return str(item)
+    # 没有现成数据：安装版落在安装目录，源码运行落在仓库 data
+    if install:
+        return str(Path(install) / "data")
     if dev:
         return str(dev / "data")
-    if appdata:
-        # 没有现成数据时也跟桌面版对齐，不要落到 %LOCALAPPDATA% 里另起一份
-        return str(Path(appdata) / APP_NAME / "data")
+    for found in candidate_installs():
+        return str(found / "data")
     return str(candidates[-1])
 
 
@@ -496,14 +503,14 @@ def config_path() -> Path:
     override = os.environ.get("CHATSEEK_MCP_CONFIG")
     if override:
         return Path(override)
-    return _local_appdata() / APP_NAME / "mcp-config.json"
+    return Path(resolve_home(dev_root())) / "mcp-config.json"
 
 
 def runtime_path() -> Path:
     override = os.environ.get("CHATSEEK_MCP_RUNTIME")
     if override:
         return Path(override)
-    return _local_appdata() / APP_NAME / "mcp-runtime.json"
+    return Path(resolve_home(dev_root())) / "mcp-runtime.json"
 
 
 def read_runtime() -> dict:
@@ -659,7 +666,10 @@ def app_running() -> bool:
 
 def download_installer(latest: dict) -> Path:
     errors = []
-    target = Path(os.environ.get("TEMP") or tempfile.gettempdir()) / latest["filename"]
+    home = Path(resolve_home(dev_root()) or ".")
+    folder = home / "update"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / latest["filename"]
     for prefix in MIRRORS:
         url = (
             f"{prefix}/https://github.com/{REPO}/releases/latest/download/{latest['filename']}"

@@ -45,7 +45,7 @@ ChatSeek 主界面右上角新增 **「接入 Agent」**：
 
 底部 **「同步 MCP 与技能」** 会做四件事：
 
-1. 把 `chatseek_mcp.py` 同步到 `%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py`；
+1. 把 `chatseek_mcp.py` 同步到 `<安装目录>\data\mcp\chatseek_mcp.py`；
 2. 把新版 `SKILL.md` 同步到已存在的 `~/.dsh/skills/chatseek`、`~/.trae-cn/skills/chatseek`；
 3. 合并 Trae 的 `mcp.json`（自动备份）；
 4. 改写 DSH `cordis.patch.yml` 里已有的 `chatseek` 配置块（自动备份）。
@@ -65,7 +65,7 @@ ChatSeek 主界面右上角新增 **「接入 Agent」**：
 | 元数据可切回 | `privacy=metadata`：只回文件名、时间、大小、路径、正文/OCR 长度，不回正文、OCR、聊天内容 |
 | 内容切换 | 默认 `allow_content_switch=true`；如要收紧，改成 `false`，模型就不能自己切回 content |
 | 删除可控 | 先出计划 → 拿 `confirm_token` → 再执行；删除走回收站，重复文件执行前会再次逐字节校验 |
-| 本地审计 | 每次工具调用写 `%LOCALAPPDATA%\ChatSeek\data\mcp-audit.log`，只记工具名与数量，不记内容 |
+| 本地审计 | 每次工具调用写 `<安装目录>\data\mcp-audit.log`，只记工具名与数量，不记内容 |
 
 **必须说清楚的一点**：MCP 本身不上传，但工具返回的内容会进入 AI 的上下文。默认 `content` 模式下，如果模型在云端（豆包、Claude、GPT 等），正文 / OCR / 聊天记录会交给模型厂商。要严格本地闭环，模型也必须在本机。
 
@@ -112,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
   "mcpServers": {
     "chatseek": {
       "command": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
-      "args": ["C:\\Users\\Administrator\\AppData\\Local\\ChatSeek\\mcp\\chatseek_mcp.py"],
+      "args": ["D:\\WeSeek\\data\\mcp\\chatseek_mcp.py"],
       "env": { "CHATSEEK_MCP_PRIVACY": "content" }
     }
   }
@@ -125,11 +125,11 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
 
 ```powershell
 # 列出工具
-python "%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py" --list-tools
+python "<安装目录>\data\mcp\chatseek_mcp.py" --list-tools
 
 # 调用任意工具
-python "%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py" --cli recent_media --args "{\"days\":7,\"category\":\"图片\"}"
-python "%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1,2]}"
+python "<安装目录>\data\mcp\chatseek_mcp.py" --cli recent_media --args "{\"days\":7,\"category\":\"图片\"}"
+python "<安装目录>\data\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1,2]}"
 ```
 
 返回都是 JSON，AI 直接读 stdout 即可。
@@ -167,7 +167,7 @@ DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而�
         transport: stdio
         command: 'C:\Users\Administrator\AppData\Local\Programs\Python\Python313\python.exe'
         args:
-          - 'C:\Users\Administrator\AppData\Local\ChatSeek\mcp\chatseek_mcp.py'
+          - 'D:\WeSeek\data\mcp\chatseek_mcp.py'
         env:
           CHATSEEK_MCP_PRIVACY: content
           CHATSEEK_PROJECT: 'F:\Desktop\微信附件与聊天记录本地检索工具'
@@ -242,7 +242,7 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 ## 六、配置项
 
-配置文件：`%LOCALAPPDATA%\ChatSeek\mcp-config.json`（可用 `CHATSEEK_MCP_CONFIG` 覆盖）
+配置文件：`<安装目录>\data\mcp-config.json`（可用 `CHATSEEK_MCP_CONFIG` 覆盖）
 
 ```json
 {
@@ -281,7 +281,7 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 | 位置 | 文件 |
 | --- | --- |
-| MCP 服务（固定入口） | `%LOCALAPPDATA%\ChatSeek\mcp\chatseek_mcp.py` |
+| MCP 服务（固定入口） | `<安装目录>\data\mcp\chatseek_mcp.py` |
 | DSH 技能 | `%USERPROFILE%\.dsh\skills\chatseek\SKILL.md` |
 | Trae 技能 | `%USERPROFILE%\.trae-cn\skills\chatseek\SKILL.md` |
 | Trae MCP 配置 | `%APPDATA%\Trae CN\User\mcp.json` |
@@ -293,7 +293,7 @@ DSH 会监视技能根并热加载；技能中心出现 `chatseek` 后，在对�
 
 ```powershell
 # 1) MCP 服务
-Copy-Item -Force integration\chatseek_mcp.py "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py"
+Copy-Item -Force integration\chatseek_mcp.py "<安装目录>\data\mcp\chatseek_mcp.py"
 
 # 2) 两个技能目录
 Copy-Item -Recurse -Force integration\skill\chatseek "$env:USERPROFILE\.dsh\skills\chatseek"
@@ -308,8 +308,8 @@ DSH 的 `cordis.patch.yml` 建议用按钮同步，或按上面的 YAML 手动�
 验证：
 
 ```powershell
-python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --list-tools   # 应看到 20 个，含 chatseek_send_file
-python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --selftest
+python "<安装目录>\data\mcp\chatseek_mcp.py" --list-tools   # 应看到 20 个，含 chatseek_send_file
+python "<安装目录>\data\mcp\chatseek_mcp.py" --selftest
 ```
 
 ---
@@ -341,6 +341,8 @@ python "$env:LOCALAPPDATA\ChatSeek\mcp\chatseek_mcp.py" --selftest
 - 补 OCR 实测：158 张待处理图片，100 张识别出文字，索引 `ocr_indexed` 从 0 增至 210；OCR 文本可被 FTS 检索命中；
 - **原文件直发实测：微信 `.dat` 图片解密为 1706×1280 JPEG，文档 SHA-256 与原文件一致；`/api/file/raw` 返回带 UTF-8 文件名的下载流；**
 - MCP `initialize` / `tools/list`（20 个工具）/ `tools/call` 握手正常；
-- 两个 MCP 实例同时启动时，通过 `%LOCALAPPDATA%\ChatSeek\mcp-runtime.json` 复用同一后端。
+- 两个 MCP 实例同时启动时，通过 `<安装目录>\data\mcp-runtime.json` 复用同一后端。
 
 > OCR 与微信图片解密依赖本机环境；首次使用请先跑一次 `chatseek_enrich`。
+
+

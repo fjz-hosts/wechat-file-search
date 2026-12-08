@@ -39,9 +39,15 @@ ChatSeek · 使用说明
     两边的图片都支持 Windows 本地 OCR，图片里的字也能搜到。
 
 四、数据位置
-  安装版：%APPDATA%\ChatSeek\data（设置页有「打开目录」按钮）。
-  便携版：程序目录下的 data 文件夹。
-  删掉 data 只会丢索引，不会动微信 / QQ 里的原始文件，重新扫描即可恢复。
+  安装版：安装目录下的 data 文件夹（例如装在 D:\WeSeek 就是 D:\WeSeek\data）。
+          设置页「索引与缓存位置」会显示当前实际路径，旁边有「打开目录」按钮。
+  · 索引、缓存、配置、发件箱、QQ 解密临时文件、日志、自动更新下载的安装包，
+    以及界面缓存与登录态，全部放在这里，不再写系统盘 C:。
+  · 从旧版本升级时，会自动把原来 %APPDATA%\ChatSeek 里的数据搬到安装目录，
+    搬完删除旧目录，C 盘不会留第二份。
+  · 只有安装目录不可写（例如装进 Program Files 又没管理员权限）时，才会退回
+    %LOCALAPPDATA%\ChatSeek\data，此时设置页显示的就是回退后的路径。
+  删掉 data 只会丢索引和对话记录，不会动微信 / QQ 里的原始文件，重新扫描即可恢复。
 
 五、账号与反馈（可选）
   设置页可以注册/登录账号、提交反馈、查看管理员回复；不想用可以不登录。
@@ -82,7 +88,7 @@ ChatSeek · 使用说明
 九、接入 AI Agent（MCP / 技能）
   右上角「接入 Agent」可以把这个项目的检索能力交给 Trae、DeepSeek Harness
   或其他支持 MCP 的 AI 使用，里面按客户端写了完整的安装与用法。
-  · 快速接入：一键把 MCP 服务同步到 %LOCALAPPDATA%\ChatSeek\mcp，
+  · 快速接入：一键把 MCP 服务同步到安装目录的 data\mcp（例如 D:\WeSeek\data\mcp），
     并把技能同步到 ~/.dsh/skills/chatseek 与 ~/.trae-cn/skills/chatseek。
   · Trae：按弹窗里的 JSON 写入 MCP 设置，重启后技能面板出现 chatseek，
     支持斜杠时直接输入 /chatseek 帮我查最近 30 天的图片。
@@ -111,3 +117,4 @@ ChatSeek · 使用说明
     敏感内容建议使用本机 Ollama 等本地模型。
   · 不想用内置 AI 完全没关系，不影响原有检索、导出、清理，
     也仍然可以只在 Trae / DeepSeek Harness 里配置 MCP。
+

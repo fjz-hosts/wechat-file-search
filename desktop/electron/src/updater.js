@@ -69,6 +69,19 @@ class UpdateManager {
   }
 
   init() {
+    // 更新包默认会下到 %LOCALAPPDATA%\ChatSeek-updater（C 盘），改成安装目录下的
+    // data\update-cache，避免系统盘被几百 MB 的安装包占满。
+    try {
+      if (this.deps.cacheDir) {
+        Object.defineProperty(autoUpdater.app, 'baseCachePath', {
+          value: this.deps.cacheDir,
+          configurable: true,
+        })
+        this.deps.log(`[更新] 下载缓存目录：${this.deps.cacheDir}`)
+      }
+    } catch {
+      /* 改不了就按 electron-updater 默认走 */
+    }
     // 关闭自动下载：先验签、确认版本一致，再手动触发下载（见 update-available）
     autoUpdater.autoDownload = false
     // 有新版自动下载，下载完成后提示重启；退出程序时也会静默安装
@@ -145,7 +158,7 @@ class UpdateManager {
       this._progress(-1)
       this._title(null)
       // 下载完成后必须再对一次 sha512：镜像可以换掉安装包，但换不掉签名
-      this.installerFile = verify.locateInstaller(app, info)
+      this.installerFile = verify.locateInstaller(app, info, this.deps.cacheDir)
       const checked = verify.verifyInstaller(this.installerFile, this.manifest)
       if (!checked.ok) {
         this.deps.log(`[更新] ${checked.reason}`)

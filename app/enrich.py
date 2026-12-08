@@ -134,7 +134,8 @@ def _atomic_write(path: Path, text: str) -> None:
 
 def _start_ocr_server() -> dict[str, Any]:
     global _OCR_SERVER
-    workdir = Path(tempfile.mkdtemp(prefix="chatseek-ocr-srv-"))
+    workdir = paths.temp_dir("ocr") / f"srv-{os.getpid()}-{int(time.time() * 1000)}"
+    workdir.mkdir(parents=True, exist_ok=True)
     if getattr(sys, "frozen", False):
         command = [sys.executable, "--ocr-worker", "--server", str(workdir)]
     else:

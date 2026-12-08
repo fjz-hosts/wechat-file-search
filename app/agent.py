@@ -72,8 +72,12 @@ def _skill_guide() -> str:
     candidates = [
         Path(__file__).resolve().parent.parent / "integration" / "skill" / "chatseek" / "SKILL.md",
         paths.app_dir() / "integration" / "skill" / "chatseek" / "SKILL.md",
-        Path(os.environ.get("LOCALAPPDATA") or "") / "ChatSeek" / "skill" / "chatseek" / "SKILL.md",
     ]
+    try:
+        candidates.insert(0, paths.home_dir() / "skill" / "chatseek" / "SKILL.md")
+    except Exception:
+        pass
+    candidates.append(Path(os.environ.get("LOCALAPPDATA") or "") / "ChatSeek" / "skill" / "chatseek" / "SKILL.md")
     for path in candidates:
         try:
             if not path.is_file():
@@ -253,7 +257,12 @@ def save_config(body: dict) -> dict:
 
 def _mcp_candidates() -> list[Path]:
     out = []
+    try:
+        out.append(paths.home_dir() / "mcp" / "chatseek_mcp.py")
+    except Exception:
+        pass
     local = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home())
+    # 旧版同步到 %LOCALAPPDATA%\ChatSeek\mcp，保留作兜底
     out.append(local / "ChatSeek" / "mcp" / "chatseek_mcp.py")
     frozen = getattr(sys, "_MEIPASS", "")
     if frozen:
@@ -489,6 +498,71 @@ def _content_text(value) -> str:
                     parts.append(item["text"])
         return "\n".join(parts)
     return str(value)
+
+
+_TITLE_PROMPT = (
+    "你是对话标题生成器。根据用户在这段对话里的第一句话，生成一个 6-14 个汉字的标题，"
+    "概括他想办的事，方便以后在对话列表里一眼认出来。"
+    "只输出标题本身：不要引号、书名号、句号、冒号，不要“关于”“对话”这类空话，不要解释。"
+)
+
+
+def _fallback_title(text: str) -> str:
+    """模型不可用时的本地标题：去掉客套话，截取前 16 个字。"""
+    line = re.sub(r"\s+", " ", str(text or "")).strip()
+    line = re.sub(r"^(你好[，,。!！\s]*|请问[，,\s]*|帮我|帮忙|麻烦|能不能|可以|请)", "", line)
+    line = line.strip("，,。.!！?？、 ")
+    if not line:
+        line = "新对话"
+    return line[:16]
+
+
+def _clean_title(value: str) -> str:
+    text = str(value or "").strip()
+    text = text.splitlines()[0] if text else ""
+    text = text.strip().strip("《》\"'“”‘’「」【】[]()（）")
+    text = re.sub(r"^(标题|对话标题)[:：]\s*", "", text)
+    text = text.rstrip("。．.:：，,;；")
+    return text[:24].strip()
+
+
+def suggest_title(body: dict) -> dict:
+    """给一段对话起标题：优先让模型总结，失败或未配置时本地截断。"""
+    text = str(body.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "message": "没有对话内容"}
+    fallback = _fallback_title(text)
+    cfg = load_config()
+    base = str(cfg["base_url"] or "").strip()
+    model = str(cfg["model"] or "").strip()
+    api_key = cfg["api_key"]
+    if not base or not model:
+        return {"ok": True, "title": fallback, "local": True}
+    if not api_key and not _base_is_local(base):
+        return {"ok": True, "title": fallback, "local": True, "reason": "no_key"}
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _TITLE_PROMPT},
+            {"role": "user", "content": text[:2000]},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 40,
+        "stream": False,
+    }
+    error = ""
+    try:
+        data = _chat_once(api_key, payload, base)
+        choices = data.get("choices") or []
+        raw = _content_text((choices[0].get("message") or {}).get("content")) if choices else ""
+        title = _clean_title(raw)
+        if title:
+            return {"ok": True, "title": title, "local": False, "model": model}
+        error = "empty"
+    except Exception as exc:
+        # 起名失败不能影响对话：把原因带回给前端，界面只用来决定要不要重试
+        error = f"{type(exc).__name__}: {exc}"[:200]
+    return {"ok": True, "title": fallback, "local": True, "reason": error}
 
 
 def _tool_specs(module) -> list[dict]:

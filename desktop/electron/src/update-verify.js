@@ -147,7 +147,7 @@ function verifyInstaller(file, manifest) {
 }
 
 /** 在各种可能的位置找 electron-updater 下载下来的安装包。 */
-function locateInstaller(app, info) {
+function locateInstaller(app, info, cacheDir) {
   const candidates = []
   try {
     const helper = require('electron-updater').autoUpdater.downloadedUpdateHelper
@@ -155,15 +155,29 @@ function locateInstaller(app, info) {
   } catch {
     /* ignore */
   }
-  try {
-    const pending = path.join(app.getPath('userData'), '..', `${app.getName()}-updater`, 'pending')
-    if (fs.existsSync(pending)) {
-      for (const name of fs.readdirSync(pending)) {
-        if (/\.exe$/i.test(name)) candidates.push(path.join(pending, name))
+  const roots = []
+  if (cacheDir) roots.push(cacheDir)
+  roots.push(path.join(app.getPath('userData'), '..', `${app.getName()}-updater`))
+  for (const root of roots) {
+    const folders = [root]
+    try {
+      for (const name of fs.readdirSync(root, { withFileTypes: true })) {
+        if (name.isDirectory()) folders.push(path.join(root, name.name))
+      }
+    } catch {
+      /* 目录还不存在 */
+    }
+    for (const folder of folders) {
+      try {
+        const pending = path.join(folder, 'pending')
+        if (!fs.existsSync(pending)) continue
+        for (const name of fs.readdirSync(pending)) {
+          if (/\.exe$/i.test(name)) candidates.push(path.join(pending, name))
+        }
+      } catch {
+        /* ignore */
       }
     }
-  } catch {
-    /* ignore */
   }
   if (info && info.path) candidates.push(info.path)
   return candidates.find((file) => file && fs.existsSync(file)) || ''
