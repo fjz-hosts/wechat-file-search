@@ -1,14 +1,29 @@
 'use strict'
 
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('wxs', {
   chooseFolder: () => ipcRenderer.invoke('dialog:chooseFolder'),
   chooseFile: (options) => ipcRenderer.invoke('dialog:chooseFile', options),
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
+  // 把拖进窗口的文件还原成本机路径（Electron 32+ 不再提供 File.path）
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   getUpdateState: () => ipcRenderer.invoke('update:state'),
   version: () => ipcRenderer.invoke('app:version'),
+  // 全局快捷键 Alt+Space：唤起窗口并聚焦搜索框
+  onQuickSearch: (callback) => {
+    const handler = () => callback()
+    ipcRenderer.on('quick:search', handler)
+    return () => ipcRenderer.removeListener('quick:search', handler)
+  },
+  getQuickSearchHotkey: () => ipcRenderer.invoke('app:quickSearchHotkey'),
   onUpdateState: (callback) => {
     const handler = (_event, state) => callback(state)
     ipcRenderer.on('update:state', handler)

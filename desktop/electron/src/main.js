@@ -7,7 +7,7 @@
  */
 'use strict'
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require('electron')
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell, globalShortcut, Tray, nativeImage } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 
@@ -167,6 +167,8 @@ let updater = null
 let cloud = null
 let quitting = false
 let backendReady = false
+let tray = null
+let quickHotkey = ''
 
 function loadWindowState() {
   let saved = null
@@ -205,6 +207,52 @@ function iconPath() {
     path.join(__dirname, '..', 'build', 'icon.ico'),
   ]
   return candidates.find((item) => item && fs.existsSync(item)) || undefined
+}
+
+// 全局速查：Alt+Space 唤起主窗口并聚焦搜索框
+function showQuickSearch() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+  mainWindow.webContents.send('quick:search')
+}
+
+function registerQuickSearch() {
+  // Alt+Space 在中文 Windows 上可能被系统窗口菜单占用，失败就退到 Ctrl+Shift+Space
+  for (const accel of ['Alt+Space', 'Control+Shift+Space']) {
+    try {
+      if (globalShortcut.register(accel, showQuickSearch)) {
+        quickHotkey = accel
+        log(`全局速查快捷键：${quickHotkey}`)
+        return
+      }
+    } catch (error) {
+      log(`注册全局速查失败（${accel}）：${error.message}`)
+    }
+  }
+  quickHotkey = ''
+  log('全局速查快捷键注册失败（可能被其他程序占用）')
+}
+
+function createTray() {
+  if (tray) return
+  const icon = iconPath()
+  if (!icon) return
+  try {
+    tray = new Tray(nativeImage.createFromPath(icon))
+    tray.setToolTip(`${APP_NAME} · 聊天附件检索`)
+    const menu = Menu.buildFromTemplate([
+      { label: '打开 ChatSeek', click: () => openMain().catch(() => {}) },
+      { label: `查文件（${quickHotkey || '快捷键未注册'}）`, click: showQuickSearch },
+      { type: 'separator' },
+      { label: '退出', click: () => app.quit() },
+    ])
+    tray.setContextMenu(menu)
+    tray.on('double-click', () => openMain().catch(() => {}))
+  } catch (error) {
+    log(`托盘创建失败：${error.message}`)
+  }
 }
 
 function createSplash() {
@@ -459,6 +507,7 @@ function registerIpc() {
   })
 
   ipcMain.handle('app:version', () => app.getVersion())
+  ipcMain.handle('app:quickSearchHotkey', () => quickHotkey)
 
   // 登录成功后由 auth.html 通知：关掉门禁窗，加载主界面
   ipcMain.on('auth:done', () => {
@@ -534,6 +583,8 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     registerIpc()
+    registerQuickSearch()
+    createTray()
     boot()
   })
 
@@ -543,6 +594,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     quitting = true
+    globalShortcut.unregisterAll()
     if (updater) updater.dispose()
     if (cloud) cloud.dispose()
     if (backend) backend.stop()

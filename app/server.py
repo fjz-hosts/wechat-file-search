@@ -19,6 +19,7 @@ from . import APP_NAME, __version__, agent, chat, chat_source, cleanup, db, dete
 from . import query as query_syntax
 from . import phash, portable
 from . import context
+from . import asr, chatindex, checkup, docsim
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -411,10 +412,11 @@ def _redact_settings(conf: dict) -> dict:
     return data
 
 
-def _content_disposition(filename: str) -> str:
+def _content_disposition(filename, inline: bool = False) -> str:
     name = Path(filename or "file").name or "file"
     fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name) or "file"
-    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
+    mode = "inline" if inline else "attachment"
+    return f"{mode}; filename=\"{fallback}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
 
 
 def _tool_summaries(path: Path) -> list[dict]:
@@ -480,6 +482,12 @@ class Api:
         data["timeline"] = db.timeline(platform)
         data["progress"] = scanner.job().snapshot()
         data["enrich"] = enrich.job().snapshot()
+        try:
+            data["chat"] = chatindex.stats(platform)
+            data["chat_index"] = chatindex.job().snapshot()
+        except Exception:
+            data["chat"] = {}
+        data["checkup"] = {"missing": data.get("missing", 0)}
         data["key"] = self.key_status()
         data["just_updated"] = self.just_updated
         data["previous_version"] = self.previous_version
@@ -617,6 +625,12 @@ class Api:
         if not item:
             return {"ok": False, "message": "文件不存在或索引已更新"}
         item["ok"] = True
+        try:
+            item["messages"] = chatindex.messages_for_file(file_id)
+            if not item["messages"]:
+                item["messages"] = chatindex.candidate_messages_for_file(item)
+        except Exception:
+            item["messages"] = []
         return item
 
     def file_raw(self, query: dict) -> tuple[bytes, str, str] | None:
@@ -987,6 +1001,126 @@ class Api:
         try_key = True if body is None else bool(body.get("try_key", True))
         return enrich.job().start(try_key=try_key, redo_ocr=True)
 
+    # ------------------------------------------------------------ 聊天索引
+    def chat_index_start(self, body: dict) -> dict:
+        force = bool(body.get("force"))
+        per_session = _safe_int(body.get("per_session"), chatindex.DEFAULT_PER_SESSION)
+        limit_sessions = _safe_int(body.get("limit_sessions"), chatindex.DEFAULT_SESSION_LIMIT)
+        return chatindex.job().start(force=force, per_session=per_session, limit_sessions=limit_sessions)
+
+    def chat_index_status(self) -> dict:
+        platform = settings.current_platform()
+        return {"ok": True, "platform": platform, "job": chatindex.job().snapshot(), "index": chatindex.stats(platform)}
+
+    def chat_search(self, query: dict) -> dict:
+        platform = settings.current_platform()
+        return chatindex.search(
+            str(query.get("q", [""])[0] or ""),
+            platform,
+            session=str(query.get("session", [""])[0] or ""),
+            date_from=str(query.get("from", [""])[0] or ""),
+            date_to=str(query.get("to", [""])[0] or ""),
+            has_file=str(query.get("has_file", ["0"])[0]) in ("1", "true"),
+            sender=str(query.get("sender", [""])[0] or ""),
+            page=_safe_int(query.get("page", ["1"])[0], 1),
+            size=_safe_int(query.get("size", ["30"])[0], 30),
+        )
+
+    def chat_context(self, query: dict) -> dict:
+        uid = str(query.get("uid", [""])[0] or "")
+        if not uid:
+            return {"ok": False, "message": "缺少消息 id"}
+        return chatindex.context(
+            uid,
+            before=_safe_int(query.get("before", ["10"])[0], 10),
+            after=_safe_int(query.get("after", ["10"])[0], 10),
+        )
+
+    def chat_export(self, body: dict) -> dict:
+        sessions = body.get("sessions")
+        if isinstance(sessions, str):
+            sessions = [sessions]
+        if not isinstance(sessions, list):
+            sessions = []
+        return chatindex.export(
+            settings.current_platform(),
+            [str(item) for item in sessions],
+            str(body.get("from") or ""),
+            str(body.get("to") or ""),
+            str(body.get("target") or ""),
+            fmt=str(body.get("format") or "html"),
+            zip_it=bool(body.get("zip")),
+            include_attachments=body.get("attachments", True) is not False,
+        )
+
+    # ------------------------------------------------------------ 体检 / 反查
+    def checkup_summary(self) -> dict:
+        data = checkup.summary(settings.current_platform())
+        data["chat"] = chatindex.job().snapshot()
+        data["asr"] = asr.status_info()
+        data["asr_job"] = asr.job().snapshot()
+        return data
+
+    def checkup_run(self, body: dict | None = None) -> dict:
+        return checkup.run_check(settings.current_platform(), limit=_safe_int((body or {}).get("limit"), 0))
+
+    def checkup_missing(self, query: dict) -> dict:
+        return checkup.missing_list(settings.current_platform(), limit=_safe_int(query.get("limit", ["500"])[0], 500))
+
+    def checkup_clear(self, body: dict) -> dict:
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return {"ok": False, "message": "没有选中的条目"}
+        return checkup.clear_missing([int(item) for item in ids])
+
+    def reverse_lookup(self, body: dict) -> dict:
+        path = str(body.get("path") or "").strip()
+        if not path:
+            return {"ok": False, "message": "没有拿到文件路径；请把文件拖进窗口，或点「选择文件」"}
+        return checkup.reverse_lookup(path, settings.current_platform())
+
+    def docsim_compute(self, body: dict | None = None) -> dict:
+        return docsim.compute(settings.current_platform(), limit=_safe_int((body or {}).get("limit"), 5000))
+
+    def docsim_groups(self) -> dict:
+        return docsim.groups(settings.current_platform())
+
+    # ------------------------------------------------------------ 隐私 / 语音
+    def privacy_scan(self, body: dict | None = None) -> dict:
+        return checkup.sensitive_scan(settings.current_platform(), limit=_safe_int((body or {}).get("limit"), 3000))
+
+    def privacy_tag(self, body: dict) -> dict:
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids:
+            return {"ok": False, "message": "没有选中的文件"}
+        return checkup.tag_sensitive([int(item) for item in ids])
+
+    def asr_status(self) -> dict:
+        info = asr.status_info()
+        info["job"] = asr.job().snapshot()
+        return info
+
+    def asr_config_get(self) -> dict:
+        return asr.public_config()
+
+    def asr_config_save(self, body: dict | None = None) -> dict:
+        return asr.save_config(body or {})
+
+    def asr_config_clear(self) -> dict:
+        return asr.clear_secrets()
+
+    def asr_config_test(self, body: dict | None = None) -> dict:
+        return asr.test_config(body or {})
+
+    def asr_local_status(self) -> dict:
+        return asr.local_install_status()
+
+    def asr_local_install(self, body: dict | None = None) -> dict:
+        return asr.install_local(str((body or {}).get("model_size") or "small"))
+
+    def asr_start(self, body: dict | None = None) -> dict:
+        return asr.job().start(limit=_safe_int((body or {}).get("limit"), 200))
+
 
     # ----------------------------------------------------------------- POST
     def scan_start(self, body: dict) -> dict:
@@ -1350,7 +1484,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not found:
                     return self._send(404, b"not found", "text/plain; charset=utf-8")
                 data, ctype, filename = found
-                return self._send(200, data, ctype, {"Content-Disposition": _content_disposition(filename)})
+                inline = query.get("inline", [""])[0] == "1"
+                return self._send(200, data, ctype, {"Content-Disposition": _content_disposition(filename, inline)})
             if route == "/api/agent-integration":
                 return self._json(api.agent_integration())
             if route == "/api/agent/config":
@@ -1415,11 +1550,35 @@ class Handler(BaseHTTPRequestHandler):
                                    "platform": st.get("platform", settings.current_platform()),
                                    "encrypted": st.get("encrypted", False),
                                    "hint": st.get("hint", ""),
-                                   "message": st.get("message", ""), "sessions": chat.sessions()})
+                                   "message": st.get("message", ""), "sessions": chat.sessions(),
+                                   "index": chatindex.stats(settings.current_platform()),
+                                   "index_job": chatindex.job().snapshot()})
+            if route == "/api/chat/index":
+                return self._json(api.chat_index_status())
+            if route == "/api/chat/search":
+                return self._json(api.chat_search(query))
+            if route == "/api/chat/context":
+                return self._json(api.chat_context(query))
+            if route == "/api/checkup":
+                return self._json(api.checkup_summary())
+            if route == "/api/checkup/missing":
+                return self._json(api.checkup_missing(query))
+            if route == "/api/docs/similar":
+                return self._json(api.docsim_groups())
+            if route == "/api/asr/status":
+                return self._json(api.asr_status())
+            if route == "/api/asr/config":
+                return self._json(api.asr_config_get())
+            if route == "/api/asr/local/status":
+                return self._json(api.asr_local_status())
             if route == "/api/chat/messages":
                 sid = urllib.parse.parse_qs(parsed.query).get("session", [""])[0]
-                return self._json({"ok": True, "session": sid,
-                                   "messages": chat.messages(sid, limit=500)})
+                rows = chat.messages(sid, limit=500)
+                try:
+                    rows = chatindex.decorate_messages(settings.current_platform(), sid, rows)
+                except Exception:
+                    pass
+                return self._json({"ok": True, "session": sid, "messages": rows})
             if route.startswith("/api/"):
                 return self._json({"ok": False, "message": "未知接口"}, 404)
             # 页面本身不下发任何数据，但带着 token 打开时顺手换成同站 cookie，
@@ -1484,6 +1643,19 @@ class Handler(BaseHTTPRequestHandler):
             "/api/device/export": lambda: api.device_export(body),
             "/api/device/import": lambda: api.device_import(body),
             "/api/phash/compute": lambda: api.phash_compute(body),
+            "/api/chat/index": lambda: api.chat_index_start(body),
+            "/api/chat/export": lambda: api.chat_export(body),
+            "/api/checkup/run": lambda: api.checkup_run(body),
+            "/api/checkup/clear": lambda: api.checkup_clear(body),
+            "/api/reverse": lambda: api.reverse_lookup(body),
+            "/api/docs/simhash": lambda: api.docsim_compute(body),
+            "/api/privacy/scan": lambda: api.privacy_scan(body),
+            "/api/privacy/tag": lambda: api.privacy_tag(body),
+            "/api/asr/transcribe": lambda: api.asr_start(body),
+            "/api/asr/config": lambda: api.asr_config_save(body),
+            "/api/asr/config/test": lambda: api.asr_config_test(body),
+            "/api/asr/config/clear": lambda: api.asr_config_clear(),
+            "/api/asr/local/install": lambda: api.asr_local_install(body),
             "/api/agent/chat/stream": lambda: api.agent_chat_stream(self, body),
             "/api/shutdown": lambda: {"ok": True},
         }

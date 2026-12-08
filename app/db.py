@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS files (
     text_len INTEGER NOT NULL DEFAULT 0,
     seen_at REAL NOT NULL DEFAULT 0,
     conv TEXT,
-    conv_label TEXT
+    conv_label TEXT,
+    state TEXT NOT NULL DEFAULT 'alive'
 );
 
 CREATE INDEX IF NOT EXISTS idx_files_category ON files(category);
@@ -135,6 +136,57 @@ CREATE TABLE IF NOT EXISTS cleanup_log (
     restorable INTEGER NOT NULL DEFAULT 1,
     restored INTEGER NOT NULL DEFAULT 0
 );
+
+-- 聊天消息索引：微信 / QQ 消息入库后可以跨会话全文检索
+CREATE TABLE IF NOT EXISTS chat_msg (
+    uid TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    session TEXT NOT NULL,
+    session_label TEXT NOT NULL DEFAULT '',
+    sender TEXT NOT NULL DEFAULT '',
+    ts REAL NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    has_file INTEGER NOT NULL DEFAULT 0,
+    indexed_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_chat_msg_session ON chat_msg(platform, session, ts);
+CREATE INDEX IF NOT EXISTS idx_chat_msg_ts ON chat_msg(platform, ts DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
+    uid UNINDEXED,
+    text,
+    tokenize='unicode61'
+);
+
+-- 每个会话索引到哪一条，增量更新只补新消息
+CREATE TABLE IF NOT EXISTS chat_index_state (
+    platform TEXT NOT NULL,
+    session TEXT NOT NULL,
+    last_ts REAL NOT NULL DEFAULT 0,
+    msg_count INTEGER NOT NULL DEFAULT 0,
+    indexed_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY(platform, session)
+);
+
+-- 文件与消息的关联：详情页显示「谁在哪个会话发的」，聊天里也能点开附件
+CREATE TABLE IF NOT EXISTS file_msg (
+    file_id INTEGER NOT NULL,
+    uid TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY(file_id, uid)
+);
+CREATE INDEX IF NOT EXISTS idx_file_msg_uid ON file_msg(uid);
+
+-- 文档正文 simhash：找同一份合同的不同版本
+CREATE TABLE IF NOT EXISTS docsim (
+    file_id INTEGER PRIMARY KEY,
+    sim TEXT NOT NULL,
+    length INTEGER NOT NULL DEFAULT 0,
+    computed_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_docsim_sim ON docsim(sim);
 """
 
 
@@ -165,6 +217,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "cover": "TEXT",
         "conv": "TEXT",
         "conv_label": "TEXT",
+        "state": "TEXT NOT NULL DEFAULT 'alive'",
     }
     for name, ddl in additions.items():
         if name not in columns:
@@ -174,6 +227,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_pf_cat_mtime ON files(platform, category, mtime DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_pf_size ON files(platform, size DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_conv ON files(platform, conv)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_name ON files(platform, name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_state ON files(platform, state)")
 
 
 def get_meta(key: str, default: str = "") -> str:
@@ -588,6 +643,7 @@ def _rows_to_items(conn, rows, q: str = "") -> list[dict]:
         mark = favs.get(file_id) or {}
         conv = str(row["conv"] or "") if "conv" in keys else ""
         conv_label = str(row["conv_label"] or "") if "conv_label" in keys else ""
+        file_state = str(row["state"] or "alive") if "state" in keys else "alive"
         items.append(
             {
                 "id": file_id,
@@ -608,6 +664,8 @@ def _rows_to_items(conn, rows, q: str = "") -> list[dict]:
                 "ym": row["ym"],
                 "conv": conv,
                 "conv_label": conv_label,
+                "state": file_state,
+                "alive": file_state != "missing",
                 "has_text": bool(row["text_len"]),
                 "text_state": row["text_state"],
                 "snippet": _snippet(body, q),
@@ -705,6 +763,10 @@ def stats(platform: str = "") -> dict:
             + (" AND f.platform = ?" if platform else ""),
             params,
         ).fetchone()["c"]
+        missing_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM files WHERE state='missing'" + (" AND platform = ?" if platform else ""),
+            params,
+        ).fetchone()["c"]
         last_scan = conn.execute("SELECT value FROM meta WHERE key=?", (f"last_scan:{platform}" if platform else "last_scan",)).fetchone()
         last_scan_text = conn.execute(
             "SELECT value FROM meta WHERE key=?", (f"last_scan_text:{platform}" if platform else "last_scan_text",)
@@ -723,6 +785,7 @@ def stats(platform: str = "") -> dict:
             "text_indexed": text_count,
             "ocr_indexed": ocr_count,
             "media_done": image_done,
+            "missing": missing_count,
             "last_scan": float(last_scan["value"]) if last_scan else 0,
             "last_scan_text": last_scan_text["value"] if last_scan_text else "",
         }
@@ -739,6 +802,8 @@ def remove_files(ids: list[int]) -> None:
         conn.execute(f"DELETE FROM texts WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM media WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM file_msg WHERE file_id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM docsim WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
         conn.commit()
     finally:
@@ -753,6 +818,8 @@ def detach_files(ids: list[int]) -> None:
     try:
         marks = ",".join("?" for _ in ids)
         conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM file_msg WHERE file_id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM docsim WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
         conn.commit()
     finally:
@@ -1293,5 +1360,124 @@ def conv_groups(platform: str = "", limit: int = 30) -> list[dict]:
             [*params, limit],
         ).fetchall()
         return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 体检 / 正文 / 文档指纹
+
+
+def set_file_states(states: dict[int, str]) -> int:
+    """批量更新文件状态（alive / missing）；只写变化的行。"""
+    if not states:
+        return 0
+    conn = connect()
+    try:
+        changed = 0
+        for file_id, state in states.items():
+            cursor = conn.execute(
+                "UPDATE files SET state=? WHERE id=? AND COALESCE(state,'alive')<>?",
+                (state, int(file_id), state),
+            )
+            changed += cursor.rowcount or 0
+        conn.commit()
+        return changed
+    finally:
+        conn.close()
+
+
+def missing_files(platform: str = "", limit: int = 500) -> list[dict]:
+    conn = connect()
+    try:
+        sql = "SELECT * FROM files WHERE state='missing'"
+        params: list[Any] = []
+        if platform:
+            sql += " AND platform = ?"
+            params.append(platform)
+        sql += " ORDER BY mtime DESC LIMIT ?"
+        params.append(limit)
+        return _rows_to_items(conn, conn.execute(sql, params).fetchall())
+    finally:
+        conn.close()
+
+
+def count_missing(platform: str = "") -> int:
+    conn = connect()
+    try:
+        sql = "SELECT COUNT(*) AS c FROM files WHERE state='missing'"
+        params: list[Any] = []
+        if platform:
+            sql += " AND platform = ?"
+            params.append(platform)
+        return int(conn.execute(sql, params).fetchone()["c"])
+    finally:
+        conn.close()
+
+
+def get_text(file_id: int) -> str:
+    conn = connect()
+    try:
+        row = conn.execute("SELECT body FROM texts WHERE file_id=?", (int(file_id),)).fetchone()
+        return str(row["body"]) if row else ""
+    finally:
+        conn.close()
+
+
+def upsert_text(file_id: int, body: str, state: str = "ok") -> None:
+    """把转写 / 外部识别得到的正文写回索引，并同步 FTS。"""
+    body = body or ""
+    conn = connect()
+    try:
+        conn.execute(
+            "INSERT INTO texts(file_id, body) VALUES(?,?) ON CONFLICT(file_id) DO UPDATE SET body=excluded.body",
+            (int(file_id), body[:60000]),
+        )
+        conn.execute(
+            "UPDATE files SET text_len=?, text_state=? WHERE id=?",
+            (len(body[:60000]), state, int(file_id)),
+        )
+        row = conn.execute("SELECT name FROM files WHERE id=?", (int(file_id),)).fetchone()
+        media = conn.execute("SELECT ocr_text FROM media WHERE file_id=?", (int(file_id),)).fetchone()
+        if row:
+            from .text import tokens_text
+
+            combined = body + "\n" + (media["ocr_text"] if media else "")
+            conn.execute("DELETE FROM file_fts WHERE rowid=?", (int(file_id),))
+            conn.execute(
+                "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
+                (int(file_id), tokens_text(row["name"]), tokens_text(combined[:120000])),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def files_by_name(platform: str, name: str, limit: int = 8) -> list[dict]:
+    conn = connect()
+    try:
+        sql = "SELECT * FROM files WHERE name=? AND platform=?"
+        params: list[Any] = [name, platform]
+        sql += " ORDER BY mtime DESC LIMIT ?"
+        params.append(limit)
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+    finally:
+        conn.close()
+
+
+def docs_for_simhash(platform: str = "", limit: int = 5000) -> list[dict]:
+    conn = connect()
+    try:
+        sql = (
+            "SELECT f.id, f.name, f.path, f.size, f.mtime, f.conv_label, f.ext "
+            "FROM files f JOIN texts t ON t.file_id=f.id "
+            "WHERE length(t.body) >= 40"
+        )
+        params: list[Any] = []
+        if platform:
+            sql += " AND f.platform = ?"
+            params.append(platform)
+        sql += " ORDER BY f.mtime DESC LIMIT ?"
+        params.append(limit)
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
     finally:
         conn.close()

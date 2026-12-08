@@ -60,6 +60,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <a class="nav-item" data-view="chat" href="#/chat"><svg><use href="#i-search"/></svg>聊天记录</a>
       <a class="nav-item" data-view="assistant" href="#/assistant"><svg><use href="#i-spark"/></svg>AI 助手</a>
       <a class="nav-item" data-view="dupes" href="#/dupes"><svg><use href="#i-layer"/></svg>重复文件<span class="nav-badge" id="dupeBadge" hidden>0</span></a>
+      <a class="nav-item" data-view="checkup" href="#/checkup"><svg><use href="#i-check"/></svg>体检<span class="nav-badge" id="checkupBadge" hidden>0</span></a>
       <a class="nav-item" data-view="settings" href="#/settings"><svg><use href="#i-settings"/></svg>设置</a>
     </nav>
 
@@ -249,6 +250,16 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
 
       <div class="panel" style="margin-top:18px">
         <div class="panel-head">
+          <h2>相似文档 · 同名多版本</h2>
+          <div class="grow"></div>
+          <button class="btn ghost sm" id="docSimCompute"><svg><use href="#i-refresh"/></svg>计算文档指纹</button>
+        </div>
+        <p class="sub">按正文 simhash 比对，抓出改过几版的合同 / 课件；「同名多版本」会把 最终版、v2、副本 归到一起。</p>
+        <div class="dupe-list" id="docSimList"></div>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-head">
           <h2>清理记录</h2>
           <div class="grow"></div>
           <span class="muted">删除先进隔离区，可逐条还原</span>
@@ -266,6 +277,22 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         </div>
         <button class="btn ghost" id="chatReload"><svg><use href="#i-refresh"/></svg>重新连接</button>
       </div>
+      <div class="chat-toolbar">
+        <div class="chat-search-box">
+          <input class="input" id="chatSearchInput" placeholder="搜聊天内容：报价单、合同、座位表…（回车搜索）" autocomplete="off">
+          <button class="btn primary sm" id="chatSearchBtn">搜索</button>
+          <label class="chat-opt"><input type="checkbox" id="chatHasFile"> 只看带附件</label>
+          <input class="input chat-date" type="date" id="chatFrom" title="开始日期">
+          <span class="muted">—</span>
+          <input class="input chat-date" type="date" id="chatTo" title="结束日期">
+        </div>
+        <div class="inline-actions">
+          <button class="btn ghost sm" id="chatIndexBtn"><svg><use href="#i-refresh"/></svg>更新聊天索引</button>
+          <button class="btn ghost sm" id="chatExportBtn"><svg><use href="#i-download"/></svg>导出</button>
+        </div>
+      </div>
+      <div class="chat-index-hint" id="chatIndexHint" hidden></div>
+      <div class="chat-results" id="chatResults" hidden></div>
       <div class="chat-notice" id="chatNotice" hidden></div>
       <div class="chat-layout">
         <aside class="chat-side">
@@ -343,6 +370,22 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
               <span class="assistant-side-label">会话与数据</span>
               <p class="assistant-side-text">对话保存在本机 <code>data/desktop</code>，按微信 / QQ 分开；每段最多带最近 30 条上下文，超出会自动摘要压缩。换模型不会清空已有对话。</p>
             </div>
+            <div class="assistant-side-card assistant-guide-card">
+              <span class="assistant-side-label">申请 Key / 本地模型</span>
+              <details class="guide-box">
+                <summary>查看官网入口和完整步骤</summary>
+                <div class="guide-steps">
+                  <p><b>DeepSeek</b>：打开 <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com/api_keys</a>，登录后点「创建 API Key」，复制以 <code>sk-</code> 开头的 Key。新账号需先充值，Key 只在创建时完整显示一次。</p>
+                  <p><b>硅基流动</b>：打开 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener">cloud.siliconflow.cn/account/ak</a>，登录后点「新建 API 密钥」，复制保存。</p>
+                  <p><b>OpenAI</b>：打开 <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a>，登录后点「Create new secret key」；账号需有可用余额。</p>
+                  <p><b>本机 Ollama（不用 Key）</b>：打开 <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a> 安装，然后在命令行执行 <code>ollama pull qwen2.5:7b</code>，保持 Ollama 运行，Base URL 填 <code>http://127.0.0.1:11434/v1</code>，模型填 <code>qwen2.5:7b</code>，Key 留空。</p>
+                  <div class="guide-shots">
+                    <figure><img src="/guide/deepseek.jpg" alt="DeepSeek API 官方文档截图" loading="lazy"><figcaption>DeepSeek 官方文档：Base URL 与 API Key 入口</figcaption></figure>
+                    <figure><img src="/guide/ollama.jpg" alt="Ollama 官方下载页截图" loading="lazy"><figcaption>Ollama 官方下载页（Windows）</figcaption></figure>
+                  </div>
+                </div>
+              </details>
+            </div>
           </div>
           <aside class="assistant-config-side">
             <div class="assistant-side-card">
@@ -394,6 +437,78 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <button class="btn primary" id="assistantSend"><svg><use href="#i-send"/></svg>发送</button>
       </div>
         </div>
+      </div>
+    </section>
+
+    <!-- 体检 -->
+    <section class="view" id="view-checkup">
+      <div class="view-head">
+        <div>
+          <h1>体检</h1>
+          <p class="sub">失效文件、重复、未识别、聊天索引与隐私自查，都在这一页</p>
+        </div>
+        <button class="btn ghost" id="reversePick"><svg><use href="#i-search"/></svg>反查文件来源</button>
+        <button class="btn primary" id="checkupRun"><svg><use href="#i-check"/></svg>重新体检</button>
+      </div>
+
+      <div class="stat-grid">
+        <div class="stat-card">
+          <span class="stat-label">失效文件</span>
+          <strong class="stat-value" id="checkMissing">—</strong>
+          <span class="stat-foot">索引里有、磁盘上已不存在</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">重复组</span>
+          <strong class="stat-value" id="checkDupes">—</strong>
+          <span class="stat-foot">按大小 + 指纹估算</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">未识别图片</span>
+          <strong class="stat-value" id="checkUnocr">—</strong>
+          <span class="stat-foot">没有 OCR 文字</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">聊天已索引</span>
+          <strong class="stat-value" id="checkChat">—</strong>
+          <span class="stat-foot" id="checkChatFoot">条消息可搜</span>
+        </div>
+      </div>
+
+      <div class="panel" id="checkupMissingPanel">
+        <div class="panel-head">
+          <h2>失效文件</h2>
+          <div class="grow"></div>
+          <button class="btn ghost sm" id="missingSelectAll">全选</button>
+          <button class="btn ghost sm" id="missingRemove" disabled>从索引移除</button>
+        </div>
+        <p class="sub">这些文件在微信 / QQ 里可能已被清理。移除只删索引记录，不会动磁盘上的任何文件。</p>
+        <div class="mini-list" id="missingList"><p class="muted">还没有体检记录，点右上角「重新体检」。</p></div>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-head">
+          <h2>敏感信息扫描</h2>
+          <div class="grow"></div>
+          <button class="btn ghost sm" id="privacyScanBtn">开始扫描</button>
+          <button class="btn ghost sm" id="privacyTagBtn" disabled>给选中文件打「敏感」标签</button>
+        </div>
+        <p class="sub">在本机扫描正文与 OCR 里的身份证号、手机号、银行卡号；结果只显示脱敏样例，不上传。</p>
+        <div class="mini-list" id="privacyList"><p class="muted">点「开始扫描」检查最近 3000 份文档。</p></div>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-head">
+          <h2>语音消息转写</h2>
+          <div class="grow"></div>
+          <button class="btn ghost sm" id="asrConfigBtn">语音模型设置</button>
+          <button class="btn ghost sm" id="asrRunBtn">转写未识别语音</button>
+        </div>
+        <div class="asr-summary">
+          <span class="asr-badge" id="asrProviderBadge">读取中</span>
+          <p class="sub" id="asrStatus">正在读取语音模型状态…</p>
+        </div>
+        <p class="asr-persist-hint">配置独立保存在 <code>data/voice.json</code> 与 <code>data/voice.key</code>，升级 / 覆盖安装会保留；密钥用 Windows 当前用户加密。</p>
+        <div class="progress" id="asrProgress" hidden><i id="asrProgressBar"></i></div>
       </div>
     </section>
 
@@ -719,6 +834,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <button class="icon-btn" id="closeDetail" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
   </div>
   <div class="detail-preview" id="detailPreview"></div>
+  <div class="detail-doc" id="detailDoc" hidden></div>
   <h2 class="detail-name" id="detailName">—</h2>
   <div class="detail-meta" id="detailMeta"></div>
   <div class="detail-actions">
@@ -732,8 +848,15 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
     <code class="path-box" id="detailPath">—</code>
   </div>
   <div class="detail-section" id="detailTextSection">
-    <h3>正文摘录</h3>
+    <div class="detail-section-head">
+      <h3>正文摘录</h3>
+      <button class="link-btn" id="detailFullText" hidden>查看全文</button>
+    </div>
     <div class="excerpt" id="detailExcerpt">—</div>
+  </div>
+  <div class="detail-section" id="detailMsgSection" hidden>
+    <h3>来源消息</h3>
+    <div class="mini-list" id="detailMsgs"></div>
   </div>
 </aside>
 
@@ -746,6 +869,58 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
   <p class="sub" id="similarHint">按画面指纹比对，距离越小越像</p>
   <div class="mini-list" id="similarItems"></div>
 </aside>
+
+<div class="drop-overlay" id="dropOverlay" hidden>
+  <div class="drop-card">
+    <div class="drop-icon"><svg><use href="#i-search"/></svg></div>
+    <strong>松手查来源</strong>
+    <p>算一下指纹，告诉你这个文件收没收到过、谁在哪个会话发的、还有几份副本</p>
+  </div>
+</div>
+
+<div class="modal" id="reverseModal" hidden>
+  <div class="modal-backdrop" data-close-reverse></div>
+  <div class="modal-card reverse-card" role="dialog" aria-modal="true" aria-labelledby="reverseTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="reverseTitle">文件来源</h2>
+        <p id="reverseSub">按大小 + 前 1MB 指纹 + SHA-256 比对本地索引</p>
+      </div>
+      <button class="icon-btn" id="closeReverse" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="reverse-body" id="reverseBody"><p class="muted">正在比对…</p></div>
+  </div>
+</div>
+
+<div class="modal" id="chatExportModal" hidden>
+  <div class="modal-backdrop" data-close-chat-export></div>
+  <div class="modal-card chat-export-card" role="dialog" aria-modal="true" aria-labelledby="chatExportTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="chatExportTitle">导出聊天记录</h2>
+        <p>只导出已建立索引的消息；可选是否带上附件与清单</p>
+      </div>
+      <button class="icon-btn" id="closeChatExport" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="chat-export-body">
+      <label>会话<select id="chatExportSession"><option value="">全部已索引会话</option></select></label>
+      <div class="chat-export-row">
+        <label>开始日期<input type="date" id="chatExportFrom"></label>
+        <label>结束日期<input type="date" id="chatExportTo"></label>
+      </div>
+      <div class="chat-export-row">
+        <label>格式<select id="chatExportFormat"><option value="html">HTML（带样式，浏览器打开）</option><option value="md">Markdown</option><option value="txt">纯文本</option></select></label>
+      </div>
+      <label class="chat-opt"><input type="checkbox" id="chatExportZip" checked> 打包成 zip</label>
+      <label class="chat-opt"><input type="checkbox" id="chatExportAttach" checked> 同时导出附件并生成清单</label>
+      <p class="muted" id="chatExportHint">导出到指定文件夹，不改动微信 / QQ 原文件。</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost sm" id="chatExportCancel">取消</button>
+      <button class="btn primary sm" id="chatExportConfirm">选择目录并导出</button>
+    </div>
+  </div>
+</div>
 
 <div class="toasts" id="toasts"></div>
 <div class="overlay" id="overlay" hidden></div>
@@ -791,6 +966,174 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
         <button class="btn ghost sm" id="agentOpenOutbox">打开发件箱</button>
         <button class="btn primary sm" id="agentSyncBtn">同步 MCP 与技能</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="asrConfigModal" hidden>
+  <div class="modal-backdrop" data-close-asr></div>
+  <div class="modal-card asr-config-card" role="dialog" aria-modal="true" aria-labelledby="asrConfigTitle">
+    <div class="modal-head">
+      <div>
+        <h2 id="asrConfigTitle">语音模型设置</h2>
+        <p>选择识别服务，填好密钥后保存；讯飞每日有免费测试额度，中文短语音优先推荐</p>
+      </div>
+      <button class="icon-btn" id="closeAsrConfig" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="asr-config-body">
+      <aside class="asr-provider-list" id="asrProviderList">
+        <button type="button" class="asr-provider active" data-asr-provider="xfyun">
+          <span class="asr-provider-top"><b>讯飞语音听写</b><em>推荐</em></span>
+          <small>每日免费额度 · 中文效果好</small>
+        </button>
+        <button type="button" class="asr-provider" data-asr-provider="qwen">
+          <span class="asr-provider-top"><b>阿里云百炼</b></span>
+          <small>Qwen3-ASR-Flash · 按量计费</small>
+        </button>
+        <button type="button" class="asr-provider" data-asr-provider="openai">
+          <span class="asr-provider-top"><b>OpenAI 兼容</b></span>
+          <small>Whisper / Groq / 硅基流动</small>
+        </button>
+        <button type="button" class="asr-provider" data-asr-provider="local">
+          <span class="asr-provider-top"><b>本地模型</b></span>
+          <small>faster-whisper · 完全离线</small>
+        </button>
+      </aside>
+      <div class="asr-config-main">
+        <div class="asr-panel" data-asr-panel="xfyun">
+          <div class="asr-recommend">首推：讯飞语音听写（流式版），新用户默认有每日测试额度，适合微信 / QQ 短语音。</div>
+          <div class="asr-form">
+            <label>AppID<input id="asrXfyunAppId" spellcheck="false" placeholder="讯飞控制台的应用 AppID" /></label>
+            <label>APIKey <span class="asr-saved" id="asrXfyunKeySaved"></span><input id="asrXfyunKey" type="password" spellcheck="false" placeholder="留空则保留已保存的 Key" /></label>
+            <label>APISecret <span class="asr-saved" id="asrXfyunSecretSaved"></span><input id="asrXfyunSecret" type="password" spellcheck="false" placeholder="留空则保留已保存的 Secret" /></label>
+            <label>方言<select id="asrXfyunAccent"><option value="mandarin">普通话</option><option value="cantonese">粤语（需控制台开通）</option></select></label>
+            <label class="wide">接入地址<input id="asrXfyunEndpoint" spellcheck="false" placeholder="wss://iat-api.xfyun.cn/v2/iat" /></label>
+          </div>
+          <p class="asr-tip">讯飞听写单次最长 60 秒；APIKey / APISecret 在讯飞控制台「语音听写」服务里查看。</p>
+          <div class="asr-guide">
+            <details class="guide-box">
+              <summary>讯飞 Key 怎么申请？官方入口与完整步骤</summary>
+              <div class="guide-steps">
+                <ol>
+                  <li>打开 <a href="https://console.xfyun.cn/" target="_blank" rel="noopener">console.xfyun.cn</a>，注册并登录讯飞开放平台，按提示完成实名认证。</li>
+                  <li>进入「语音听写（流式版）」服务页，点「免费试用」或「立即开通」；新用户一般有每日免费测试额度。</li>
+                  <li>在控制台「创建应用」，填应用名称和用途，提交后进入「我的应用」。</li>
+                  <li>在应用详情里找到 <b>AppID、APIKey、APISecret</b> 三项，复制到左侧对应输入框。</li>
+                  <li>点「测试连接」；通过后保存。若提示未授权，回控制台确认已开通「语音听写」并检查 IP 白名单。</li>
+                </ol>
+                <p class="guide-links">官方入口：<a href="https://www.xfyun.cn/services/voicedictation" target="_blank" rel="noopener">语音听写服务页</a> · <a href="https://console.xfyun.cn/app/myapp" target="_blank" rel="noopener">我的应用</a></p>
+                <figure><img src="/guide/xfyun.jpg" alt="讯飞开放平台语音听写官网截图" loading="lazy"><figcaption>讯飞开放平台「语音听写」官网页面（截图日期 2026-12）</figcaption></figure>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="asr-panel" data-asr-panel="qwen" hidden>
+          <div class="asr-form">
+            <label>API Key <span class="asr-saved" id="asrQwenKeySaved"></span><input id="asrQwenKey" type="password" spellcheck="false" placeholder="阿里云百炼 DASHSCOPE_API_KEY，留空保留" /></label>
+            <label>模型<input id="asrQwenModel" spellcheck="false" placeholder="qwen3-asr-flash" /></label>
+            <label class="wide">Base URL<input id="asrQwenBase" spellcheck="false" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" /></label>
+          </div>
+          <p class="asr-tip">走百炼 OpenAI 兼容接口，单段音频约 10MB / 5 分钟以内；也可填业务空间专属域名。</p>
+          <div class="asr-guide">
+            <details class="guide-box">
+              <summary>阿里云 API Key 怎么申请？官方入口与完整步骤</summary>
+              <div class="guide-steps">
+                <ol>
+                  <li>打开 <a href="https://bailian.console.aliyun.com/" target="_blank" rel="noopener">阿里云百炼控制台</a>，用阿里云账号登录并开通百炼服务。</li>
+                  <li>进入「API Key」页面，点「创建 API Key」；归属账号、业务空间和权限保持默认即可。</li>
+                  <li>创建成功后立即复制完整 Key（通常以 <code>sk-</code> 开头）；关闭弹窗后一般不再完整显示。</li>
+                  <li>把 Key 填到左侧，模型保持 <code>qwen3-asr-flash</code>，点「测试连接」。</li>
+                  <li>如果提示无权限，确认百炼已开通、业务空间选对；欠费或未实名认证也会失败。</li>
+                </ol>
+                <p class="guide-links">官方入口：<a href="https://bailian.console.aliyun.com/" target="_blank" rel="noopener">百炼控制台</a> · <a href="https://help.aliyun.com/zh/model-studio/get-api-key" target="_blank" rel="noopener">获取与配置 API Key 文档</a></p>
+                <figure><img src="/guide/aliyun.jpg" alt="阿里云百炼获取 API Key 官方文档截图" loading="lazy"><figcaption>阿里云百炼官方文档：获取与配置 API Key（截图日期 2026-12）</figcaption></figure>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="asr-panel" data-asr-panel="openai" hidden>
+          <div class="asr-form">
+            <label>API Key <span class="asr-saved" id="asrOpenaiKeySaved"></span><input id="asrOpenaiKey" type="password" spellcheck="false" placeholder="远程服务填 Key；本机服务可留空" /></label>
+            <label>模型<input id="asrOpenaiModel" spellcheck="false" placeholder="whisper-1" /></label>
+            <label class="wide">Base URL<input id="asrOpenaiBase" spellcheck="false" placeholder="https://api.openai.com/v1" /></label>
+          </div>
+          <p class="asr-tip">适配所有 OpenAI 兼容的 <code>/audio/transcriptions</code>；本机 127.0.0.1 服务可以不填 Key。</p>
+          <div class="asr-guide">
+            <details class="guide-box">
+              <summary>OpenAI / Groq / 硅基流动 Key 怎么申请？</summary>
+              <div class="guide-steps">
+                <ol>
+                  <li><b>OpenAI</b>：打开 <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a>，登录后点「Create new secret key」，复制 <code>sk-</code> 开头的 Key；账号需有余额，模型填 <code>whisper-1</code>。</li>
+                  <li><b>Groq</b>：打开 <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>，登录后创建 API Key；Base URL 填 <code>https://api.groq.com/openai/v1</code>，模型填 <code>whisper-large-v3-turbo</code>。</li>
+                  <li><b>硅基流动</b>：打开 <a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener">cloud.siliconflow.cn/account/ak</a> 新建密钥；Base URL 填 <code>https://api.siliconflow.cn/v1</code>，模型填 <code>FunAudioLLM/SenseVoiceSmall</code>。</li>
+                  <li>把 Key 和对应的 Base URL、模型名填好，点「测试连接」。</li>
+                </ol>
+                <p class="guide-links">说明：不同兼容服务的模型名不同，以服务商控制台为准；Key 只在创建时完整显示，丢失只能重新创建。</p>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="asr-panel" data-asr-panel="local" hidden>
+          <div class="local-install-card">
+            <div class="local-install-head">
+              <div>
+                <strong>一键安装本地 Whisper</strong>
+                <p>自动装运行时、faster-whisper 和模型，装完直接可用，不用自己配 Python。</p>
+              </div>
+              <span class="local-state" id="asrLocalState">检测中…</span>
+            </div>
+            <div class="local-install-row">
+              <label>模型规格
+                <select id="asrLocalSize">
+                  <option value="small">small（推荐，约 460MB）</option>
+                  <option value="base">base（约 145MB）</option>
+                  <option value="tiny">tiny（最快，约 75MB）</option>
+                </select>
+              </label>
+              <button class="btn primary sm" id="asrLocalInstallBtn" type="button">一键安装并部署</button>
+            </div>
+            <div class="local-progress" id="asrLocalProgress" hidden><span id="asrLocalBar"></span></div>
+            <p class="local-install-msg" id="asrLocalMsg">首次安装约 600MB，需要联网；下载支持断点续传，失败可直接重试。</p>
+            <p class="local-install-path">安装位置：<code id="asrLocalRoot">data/local-whisper</code>，运行时和模型都在 data 目录，升级 / 覆盖安装会保留。</p>
+          </div>
+          <div class="asr-form">
+            <label class="wide">模型目录<input id="asrLocalDir" spellcheck="false" placeholder="一键安装后自动填写；也可手动指定本地模型目录" /></label>
+            <label>运行设备<select id="asrLocalDevice"><option value="cpu">CPU</option><option value="cuda">NVIDIA GPU</option><option value="auto">自动</option></select></label>
+            <label>计算精度<select id="asrLocalCompute"><option value="int8">int8（CPU 推荐）</option><option value="float16">float16（GPU）</option><option value="int8_float16">int8_float16</option></select></label>
+          </div>
+          <p class="asr-tip">完全离线，语音不出本机。NVIDIA GPU 需要机器已有 CUDA 运行库；不确定就保持 CPU + int8。</p>
+          <div class="asr-guide">
+            <details class="guide-box">
+              <summary>本地模型装在哪里？需要 API Key 吗？</summary>
+              <div class="guide-steps">
+                <p>本地模式<b>不需要任何 API Key</b>。点上面的「一键安装并部署」即可，程序会在 <code>data/local-whisper</code> 下新建 <code>runtime</code>（嵌入式 Python 运行时）和 <code>models/faster-whisper-*</code>（模型），不会写 C 盘，也不会因为版本更新丢失。</p>
+                <p>如果已有 faster-whisper 模型目录，也可以直接填到「模型目录」，程序只读取、不复制。安装日志和进度会写进 <code>data/local-whisper/install-state.json</code>，中断后可重试。</p>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="asr-language-row">
+          <label>识别语言
+            <select id="asrLanguage">
+              <option value="zh">中文</option>
+              <option value="en">英文</option>
+              <option value="auto">自动 / 其它</option>
+            </select>
+          </label>
+          <span id="asrTestResult" class="asr-test-result"></span>
+        </div>
+      </div>
+    </div>
+    <div class="asr-config-foot">
+      <button type="button" class="link-btn" id="asrClearKeys">清除已保存密钥</button>
+      <span class="asr-foot-hint" id="asrConfigHint">密钥只存本机，保存后不会回显。</span>
+      <div class="grow"></div>
+      <button class="btn ghost sm" id="asrTestBtn" type="button">测试连接</button>
+      <button class="btn primary sm" id="asrSaveBtn" type="button">保存配置</button>
     </div>
   </div>
 </div>

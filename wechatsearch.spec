@@ -8,7 +8,7 @@ datas = [("app/static", "app/static"), ("app/changelog.json", "app"),
 binaries = []
 hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
                  "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client",
-                 "av"]
+                 "av", "websocket"]
 for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",
             "winrt.windows.storage", "winrt.windows.storage.streams",
             "winrt.windows.foundation", "winrt.windows.globalization"):
@@ -16,6 +16,10 @@ for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging"
         hiddenimports += collect_submodules(pkg)
     except Exception:
         pass
+try:
+    hiddenimports += collect_submodules("websocket")
+except Exception:
+    pass
 
 a = Analysis(
     ["desktop/launcher.py"],

@@ -57,6 +57,7 @@ const state = {
   },
   justUpdated: false,
   previousVersion: '',
+  asrConfig: null,
 }
 
 const $ = (sel, root = document) => root.querySelector(sel)
@@ -659,9 +660,11 @@ function setView(view, push = true) {
   if (view === 'dupes') {
     loadDuplicates()
     loadSimilarGroups()
+    loadDocSim()
     loadCleanupLog()
   }
   if (view === 'chat' && !state.chatLoaded) loadChat()
+  if (view === 'checkup') loadCheckup()
   if (view === 'assistant') initAssistant()
   if (view === 'settings') loadCleanup()
   if (view === 'settings') {
@@ -711,6 +714,12 @@ async function loadStats() {
   renderTimeline(data.timeline || [])
   renderRoots(data.by_root || [])
   renderMediaStatus(data)
+  const missing = Number(data.missing || 0)
+  const badge = $('#checkupBadge')
+  if (badge) {
+    badge.hidden = !missing
+    badge.textContent = missing
+  }
   loadRecent()
   updateStatus()
 }
@@ -1141,6 +1150,28 @@ async function openDetail(id) {
     preview.innerHTML = ''
   }
 
+  // 文档内嵌预览：PDF 用 Chromium 自带查看器，Office 用已抽取的正文
+  const docBox = $('#detailDoc')
+  if (docBox) {
+    docBox.hidden = true
+    docBox.innerHTML = ''
+    const ext = String(data.ext || '').toLowerCase().replace('.', '')
+    if (ext === 'pdf' && data.alive !== false) {
+      const token = WXS_TOKEN ? `&token=${encodeURIComponent(WXS_TOKEN)}` : ''
+      docBox.hidden = false
+      docBox.innerHTML = `<iframe src="/api/file/raw?id=${data.id}&inline=1${token}#toolbar=1" title="PDF 预览"></iframe>`
+    } else if (data.category === '文档' && data.alive !== false) {
+      docBox.hidden = false
+      docBox.innerHTML = `<div class="doc-fallback">${data.has_text ? `已抽取 ${fmtNum(data.body ? data.body.length : 0)} 字正文，可以在下方「正文摘录」点「查看全文」直接读，不用打开外部程序。` : '这份文档暂时没有可预览的正文，可以点「打开」用系统默认程序查看。'}</div>`
+    }
+  }
+  state.detailBody = data.body || data.ocr_text || ''
+  const fullBtnSlot = $('#detailFullText')
+  if (fullBtnSlot) {
+    fullBtnSlot.hidden = !state.detailBody || state.detailBody.length <= 900
+    fullBtnSlot.textContent = '查看全文'
+  }
+
   const rows = [
     ['类型', `${data.category}${data.ext ? ` · ${data.ext.toUpperCase()}` : ''}`],
     ['大小', fmtSize(data.size)],
@@ -1157,6 +1188,9 @@ async function openDetail(id) {
   $('#detailPath').textContent = data.path
 
   const section = $('#detailTextSection')
+  state.detailFull = false
+  const excerptBox = $('#detailExcerpt')
+  if (excerptBox) excerptBox.classList.remove('is-full')
   if (data.body && data.category === '文档') {
     section.hidden = false
     const q = state.q.trim()
@@ -1171,6 +1205,51 @@ async function openDetail(id) {
       `<span class="muted">图片 OCR 文字</span><br>${highlight(data.ocr_text.slice(0, 1200), state.q.trim())}`
   } else {
     section.hidden = true
+  }
+
+  // 来源消息：优先精确关联，其次「会话 + 时间窗」候选
+  const msgSection = $('#detailMsgSection')
+  const msgBox = $('#detailMsgs')
+  const messages = data.messages || []
+  if (msgSection && msgBox) {
+    if (!messages.length) {
+      msgSection.hidden = true
+      msgBox.innerHTML = ''
+    } else {
+      msgSection.hidden = false
+      msgBox.innerHTML = messages
+        .map(
+          (m) => `<div class="check-row">
+            <span class="state-tag" style="background:${m.candidate ? '#fff4e2' : '#e8f9f0'};color:${m.candidate ? '#9a6b16' : '#0a7f47'}">${m.candidate ? '可能' : '来源'}</span>
+            <div class="name"><strong>${esc(m.sender || '')}</strong> · ${esc((m.text || '').slice(0, 46))}</div>
+            <span class="muted">${esc(m.ts_text)}</span>
+            <button class="link-btn" data-goto-msg="${esc(m.uid)}" data-session="${esc(m.session)}" data-label="${esc(m.session_label)}">看上下文</button>
+          </div>`,
+        )
+        .join('')
+      $$('[data-goto-msg]', msgBox).forEach((btn) =>
+        btn.addEventListener('click', () => {
+          closeDetail()
+          setView('chat')
+          openChat(btn.dataset.session, btn.dataset.label, btn.dataset.gotoMsg)
+        }),
+      )
+    }
+  }
+
+  const fullBtn = $('#detailFullText')
+  if (fullBtn) {
+    fullBtn.onclick = () => {
+      state.detailFull = !state.detailFull
+      if (state.detailFull) {
+        $('#detailExcerpt').innerHTML = highlight(state.detailBody.slice(0, 30000), state.q.trim())
+        excerptBox.classList.add('is-full')
+        fullBtn.textContent = '收起'
+      } else {
+        fullBtn.textContent = '查看全文'
+        openDetail(id)
+      }
+    }
   }
 
   const keyBtn = $('#detailExtractKey')
@@ -1737,6 +1816,8 @@ async function loadChat(force = false) {
   state.chatPlatform = state.platform
   state.chatSessions = data.sessions || []
   state.chatAccount = data.account || ''
+  fillChatExportSessions()
+  pollChatIndex()
   const notice = $('#chatNotice')
   const layout = $('.chat-layout')
   if (state.platform === 'qq') {
@@ -1793,13 +1874,24 @@ function renderChatSessions() {
   })
 }
 
-async function openChat(session, name = '') {
+async function openChat(session, name = '', focusUid = '') {
   const requestPlatform = state.platform
   state.chatCurrent = session
+  state.chatFocus = focusUid || ''
   renderChatSessions()
   const label = name || session
-  $('#chatHead').innerHTML = `<span>${esc(label)}</span>${session && session !== label ? `<span class="chat-head-sub">${esc(session)}</span>` : ''}`
+  $('#chatHead').innerHTML = `<span>${esc(label)}</span>${session && session !== label ? `<span class="chat-head-sub">${esc(session)}</span>` : ''}${focusUid ? '<span class="chat-head-sub">搜索命中 · 上下文</span>' : ''}`
   $('#chatMsgs').innerHTML = '<div class="chat-empty">正在读取消息…</div>'
+  if (focusUid) {
+    const data = await api(`/api/chat/context?uid=${encodeURIComponent(focusUid)}&before=8&after=8`)
+    if (requestPlatform !== state.platform || state.chatCurrent !== session) return
+    if (!data || data.ok === false) {
+      $('#chatMsgs').innerHTML = `<div class="chat-empty">${esc((data && data.message) || '读不到这条消息')}</div>`
+      return
+    }
+    renderChatMessages(data.messages || [], focusUid)
+    return
+  }
   const data = await api(`/api/chat/messages?session=${encodeURIComponent(session)}`)
   // 平台已经切走，或用户已经点了别的会话：旧消息不能落到当前窗口里
   if (requestPlatform !== state.platform || state.chatCurrent !== session) return
@@ -1811,17 +1903,124 @@ async function openChat(session, name = '') {
     }</div>`
     return
   }
-  $('#chatMsgs').innerHTML = rows
+  renderChatMessages(rows)
+}
+
+function renderChatMessages(rows, focusUid = '') {
+  let lastDay = ''
+  const html = rows
     .map((m) => {
       const text = m.preview ?? m.content ?? m.text ?? m.message ?? ''
       const self = Boolean(state.chatAccount) && m.sender_username === state.chatAccount
       const sender = self ? '我' : m.sender_name || m.sender || m.talker || ''
-      const time = fmtChatTime(m.create_time ?? m.time ?? '')
+      const rawTime = m.create_time ?? m.time ?? m.ts ?? ''
+      const time = fmtChatTime(rawTime)
+      const day = time ? String(time).slice(0, 10) : ''
+      const sep = day && day !== lastDay ? `<div class="chat-date-sep">${esc(day)}</div>` : ''
+      lastDay = day || lastDay
       const kind = m.type && m.type !== '文本' ? `<span class="chat-type">${esc(m.type)}</span>` : ''
-      return `<div class="chat-row${self ? ' self' : ''}"><div class="chat-meta">${esc(String(sender))}${time ? ' · ' + esc(time) : ''}${kind}</div><div class="chat-text">${esc(String(text))}</div></div>`
+      const focus = m.uid && m.uid === focusUid ? ' focus' : ''
+      const files = (m.files || [])
+        .map((f) => `<button class="chat-attach" data-open-file="${f.id}" title="打开索引里的这个文件">${icon(ICONS[f.category] || 'i-files')}${esc(f.name)}</button>`)
+        .join('')
+      return `${sep}<div class="chat-row${self ? ' self' : ''}${focus}" data-uid="${esc(m.uid || '')}"><div class="chat-meta">${esc(String(sender))}${time ? ' · ' + esc(time) : ''}${kind}</div><div class="chat-text">${esc(String(text))}</div>${files ? `<div class="chat-msg-files">${files}</div>` : ''}</div>`
     })
     .join('')
-  $('#chatMsgs').scrollTop = $('#chatMsgs').scrollHeight
+  const box = $('#chatMsgs')
+  box.innerHTML = html
+  $$('[data-open-file]', box).forEach((btn) =>
+    btn.addEventListener('click', () => openDetail(Number(btn.dataset.openFile))),
+  )
+  if (focusUid) {
+    const target = box.querySelector('.chat-row.focus')
+    if (target) target.scrollIntoView({ block: 'center' })
+  } else {
+    box.scrollTop = box.scrollHeight
+  }
+}
+
+async function runChatSearch() {
+  const q = ($('#chatSearchInput').value || '').trim()
+  const results = $('#chatResults')
+  const from = ($('#chatFrom').value || '').trim()
+  const to = ($('#chatTo').value || '').trim()
+  const hasFile = $('#chatHasFile').checked
+  if (!q && !from && !to && !hasFile) {
+    results.hidden = true
+    return
+  }
+  results.hidden = false
+  results.innerHTML = '<p class="muted" style="padding:8px">正在搜索聊天内容…</p>'
+  const params = new URLSearchParams({ q, size: '50' })
+  if (from) params.set('from', from)
+  if (to) params.set('to', to)
+  if (hasFile) params.set('has_file', '1')
+  const data = await api(`/api/chat/search?${params.toString()}`)
+  if (!data || data.ok === false) {
+    results.innerHTML = `<p class="muted" style="padding:8px">${esc((data && data.message) || '搜索失败')}</p>`
+    return
+  }
+  if (!data.total) {
+    results.innerHTML = `<div class="chat-results-head"><strong>没有命中</strong><span>${data.engine === 'fts' ? '已搜全文索引' : '已搜消息文本'}${data.index && data.index.messages === 0 ? ' · 聊天尚未入库，点「更新聊天索引」' : ''}</span></div>`
+    return
+  }
+  const items = (data.items || [])
+    .map(
+      (m) => `<button class="chat-hit" data-uid="${esc(m.uid)}" data-session="${esc(m.session)}" data-label="${esc(m.session_label)}">
+        <div class="chat-hit-top"><span class="chat-hit-name">${esc(m.session_label || m.session)}</span><span>${esc(m.ts_text)}</span><span>${esc(m.sender || '')}</span></div>
+        <div class="chat-hit-text">${highlight((m.text || '').slice(0, 160), q)}</div>
+        ${(m.files || []).length ? `<div class="chat-hit-files">${m.files.map((f) => `<span class="chat-attach">${esc(f.name)}</span>`).join('')}</div>` : ''}
+      </button>`,
+    )
+    .join('')
+  results.innerHTML = `<div class="chat-results-head"><strong>${fmtNum(data.total)} 条命中</strong><span>${data.engine === 'fts' ? '全文索引' : '文本匹配'}</span><span>点一条查看上下文</span><span class="grow"></span><span class="muted">共 ${data.pages || 1} 页</span></div>${items}`
+  $$('.chat-hit', results).forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const row = (data.items || []).find((item) => item.uid === btn.dataset.uid)
+      openChat(btn.dataset.session, row ? row.session_label : btn.dataset.label, btn.dataset.uid)
+    }),
+  )
+}
+
+async function indexChat(force = false) {
+  const btn = $('#chatIndexBtn')
+  if (btn) btn.disabled = true
+  const data = await api('/api/chat/index', { method: 'POST', body: JSON.stringify({ force }) })
+  if (btn) btn.disabled = false
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '建立聊天索引失败', 'error')
+    return
+  }
+  toast(data.message || '正在建立聊天索引')
+  pollChatIndex()
+}
+
+let chatIndexTimer = null
+async function pollChatIndex() {
+  const data = await api('/api/chat/index')
+  const hint = $('#chatIndexHint')
+  if (!data || data.ok === false || !hint) return
+  const job = data.job || {}
+  const index = data.index || {}
+  if (job.running) {
+    hint.hidden = false
+    hint.textContent = `正在建立聊天索引：${job.sessions || 0}/${job.total_sessions || 0} 个会话 · 新增 ${fmtNum(job.indexed || 0)} 条 · ${job.session || ''}`
+    if (!chatIndexTimer) chatIndexTimer = setInterval(pollChatIndex, 2500)
+    return
+  }
+  if (chatIndexTimer) {
+    clearInterval(chatIndexTimer)
+    chatIndexTimer = null
+    if (state.view === 'chat') loadChat(true)
+    toast(job.message || '聊天索引已更新')
+  }
+  if (!index.messages) {
+    hint.hidden = false
+    hint.innerHTML = '聊天内容还没入库。点右上角「更新聊天索引」后，就能像文件一样搜聊天记录。'
+  } else {
+    hint.hidden = false
+    hint.textContent = `已索引 ${fmtNum(index.messages)} 条消息 · 覆盖 ${fmtNum(index.sessions || 0)} 个会话；默认最近 120 个会话 × 300 条，点「更新聊天索引」补新消息。`
+  }
 }
 
 /* ------------------------------------------------------------------ 更新与日志 */
@@ -3438,7 +3637,8 @@ function bindEvents() {
       input.select()
     }
     if (event.key === 'Escape') {
-      if (!$('#agentModal').hidden) closeAgent()
+      if (!$('#asrConfigModal').hidden) closeAsrConfig()
+      else if (!$('#agentModal').hidden) closeAgent()
       else if (!$('#changelogModal').hidden) closeChangelog()
       else if (!$('#similarPanel').hidden) closeSimilarPanel()
       else if (!$('#detailPanel').hidden) closeDetail()
@@ -3744,6 +3944,7 @@ function bindEvents() {
 
 async function boot() {
   bindEvents()
+  initV24()
   const health = await api('/api/health')
   if (health && health.ok) {
     state.version = health.version || state.version
@@ -3770,7 +3971,7 @@ async function boot() {
     $('#clearSearch').hidden = false
   }
   const hash = (location.hash || '').replace('#/', '')
-  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'settings'].includes(hash) ? hash : 'overview'
+  const initialView = initialQuery ? 'search' : ['overview', 'search', 'chat', 'assistant', 'dupes', 'checkup', 'settings'].includes(hash) ? hash : 'overview'
   setView(initialView, false)
   const initialId = Number(params.get('id') || 0)
   if (initialId) await openDetail(initialId)
@@ -3801,3 +4002,840 @@ document.addEventListener('DOMContentLoaded', boot)
 
 
 
+
+/* ==================================================================
+   v2.4.0：聊天检索、导出、体检、反查、相似文档、敏感扫描、语音转写
+   ================================================================== */
+Object.assign(state, {
+  chatFocus: '',
+  detailBody: '',
+  detailFull: false,
+  checkup: null,
+  privacySelected: new Set(),
+  missingSelected: new Set(),
+})
+
+/* ---------------------------------------------------------------- 聊天导出 */
+function fillChatExportSessions() {
+  const select = $('#chatExportSession')
+  if (!select) return
+  const current = select.value
+  select.innerHTML =
+    '<option value="">全部已索引会话</option>' +
+    (state.chatSessions || [])
+      .filter((item) => item.username && item.username !== 'brandsessionholder')
+      .map((item) => `<option value="${esc(item.username)}">${esc(item.name || item.username)}</option>`)
+      .join('')
+  select.value = current
+}
+
+function openChatExport() {
+  fillChatExportSessions()
+  $('#chatExportModal').hidden = false
+  $('#chatExportFrom').value = ''
+  $('#chatExportTo').value = ''
+}
+
+function closeChatExport() {
+  $('#chatExportModal').hidden = true
+}
+
+async function confirmChatExport() {
+  const target = await chooseFolder()
+  if (!target) return
+  const session = $('#chatExportSession').value
+  const body = {
+    sessions: session ? [session] : [],
+    from: $('#chatExportFrom').value || '',
+    to: $('#chatExportTo').value || '',
+    format: $('#chatExportFormat').value,
+    zip: $('#chatExportZip').checked,
+    attachments: $('#chatExportAttach').checked,
+    target,
+  }
+  const btn = $('#chatExportConfirm')
+  btn.disabled = true
+  btn.textContent = '正在导出…'
+  const data = await api('/api/chat/export', { method: 'POST', body: JSON.stringify(body) })
+  btn.disabled = false
+  btn.textContent = '选择目录并导出'
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '导出失败', 'error')
+    return
+  }
+  toast(`已导出 ${fmtNum(data.messages)} 条消息 · ${data.sessions} 个会话${data.attachments ? ` · ${data.attachments} 个附件` : ''}`)
+  closeChatExport()
+}
+
+/* ---------------------------------------------------------------- 相似文档 */
+async function loadDocSim() {
+  const box = $('#docSimList')
+  if (!box) return
+  box.innerHTML = '<p class="muted" style="padding:8px 0">正在比对文档指纹…</p>'
+  const requestPlatform = state.platform
+  const data = await api('/api/docs/similar')
+  if (requestPlatform !== state.platform) return
+  if (!data || data.ok === false) {
+    box.innerHTML = `<p class="muted">${esc((data && data.message) || '比对失败')}</p>`
+    return
+  }
+  if (!data.indexed) {
+    box.innerHTML = `<div class="mini-empty">还没有文档指纹。<button class="btn ghost sm" id="docSimComputeInline">现在计算</button></div>`
+    const btn = $('#docSimComputeInline')
+    if (btn) btn.addEventListener('click', computeDocSim)
+    return
+  }
+  const groups = data.groups || []
+  const nameGroups = data.name_groups || []
+  const part = []
+  if (groups.length) {
+    part.push(`<p class="muted" style="padding:2px 0">${groups.length} 组正文相似：</p>`)
+    part.push(
+      groups
+        .map(
+          (group) => `<div class="doc-group">
+            <div class="doc-group-head"><strong>${group.count} 个版本</strong><span class="tag amber">正文高度相似</span><div class="grow"></div><span class="muted">最早一份 ${esc(group.items[0].mtime_text)}</span></div>
+            ${group.items
+              .map(
+                (item) => `<div class="doc-file">
+                  <span class="name" title="${esc(item.path)}">${esc(item.name)}</span>
+                  <span class="muted">${fmtSize(item.size)}</span>
+                  <span class="muted">${esc(item.mtime_text)}</span>
+                  <button class="link-btn" data-doc-open="${item.id}">详情</button>
+                </div>`,
+              )
+              .join('')}
+          </div>`,
+        )
+        .join(''),
+    )
+  }
+  if (nameGroups.length) {
+    part.push(`<p class="muted" style="padding:10px 0 2px">${nameGroups.length} 组同名多版本（最终版 / v2 / 副本）：</p>`)
+    part.push(
+      nameGroups
+        .map(
+          (group) => `<div class="doc-group">
+            <div class="doc-group-head"><strong>${esc(group.items[0].name.replace(/\.[^.]+$/, ''))}</strong><span class="tag">${group.count} 个版本</span><div class="grow"></div></div>
+            ${group.items
+              .map(
+                (item) => `<div class="doc-file">
+                  <span class="name" title="${esc(item.path)}">${esc(item.name)}</span>
+                  <span class="muted">${fmtSize(item.size)}</span>
+                  <span class="muted">${esc(item.mtime_text)}</span>
+                  <button class="link-btn" data-doc-open="${item.id}">详情</button>
+                </div>`,
+              )
+              .join('')}
+          </div>`,
+        )
+        .join(''),
+    )
+  }
+  if (!part.length) {
+    part.push(`<p class="muted" style="padding:6px 0">已比对 ${fmtNum(data.indexed)} 份文档，没有发现相似版本</p>`)
+  }
+  box.innerHTML = part.join('')
+  $$('[data-doc-open]', box).forEach((btn) =>
+    btn.addEventListener('click', () => openDetail(Number(btn.dataset.docOpen))),
+  )
+}
+
+async function computeDocSim() {
+  const btn = $('#docSimCompute')
+  if (btn) btn.disabled = true
+  const data = await api('/api/docs/simhash', { method: 'POST', body: '{}' })
+  if (btn) btn.disabled = false
+  toast((data && data.message) || '计算完成', data && data.ok ? 'ok' : 'error')
+  loadDocSim()
+}
+
+/* ---------------------------------------------------------------- 体检 */
+async function loadCheckup() {
+  const requestPlatform = state.platform
+  const data = await api('/api/checkup')
+  if (requestPlatform !== state.platform || !data) return
+  state.checkup = data
+  $('#checkMissing').textContent = fmtNum(data.missing || 0)
+  $('#checkDupes').textContent = fmtNum(data.dupes || 0)
+  $('#checkUnocr').textContent = fmtNum(data.unocr || 0)
+  $('#checkChat').textContent = fmtNum(data.chat_messages || 0)
+  $('#checkChatFoot').textContent = (data.chat || {}).messages
+    ? `${fmtNum((data.chat || {}).sessions || 0)} 个会话可搜`
+    : '条消息可搜'
+  const badge = $('#checkupBadge')
+  if (badge) {
+    badge.hidden = !Number(data.missing || 0)
+    badge.textContent = data.missing
+  }
+  loadMissing()
+  loadAsrStatus()
+  if (!(data.asr || {}).ready) {
+    $('#asrRunBtn').disabled = true
+  }
+}
+
+async function runCheckup() {
+  const btn = $('#checkupRun')
+  btn.disabled = true
+  btn.textContent = '正在核对…'
+  const data = await api('/api/checkup/run', { method: 'POST', body: '{}' })
+  btn.disabled = false
+  btn.innerHTML = `${icon('i-check')}重新体检`
+  toast((data && data.message) || '体检完成', data && data.ok ? 'ok' : 'error')
+  loadCheckup()
+  loadStats()
+}
+
+async function loadMissing() {
+  const box = $('#missingList')
+  if (!box) return
+  const data = await api('/api/checkup/missing')
+  const items = (data && data.items) || []
+  state.missingSelected.clear()
+  $('#missingRemove').disabled = true
+  if (!items.length) {
+    box.innerHTML = '<p class="muted">没有发现失效文件。源文件被微信 / QQ 清理后，这里会自动列出来。</p>'
+    return
+  }
+  box.innerHTML = items
+    .map(
+      (item) => `<label class="check-row">
+        <input type="checkbox" data-missing="${item.id}">
+        <span class="state-tag">失效</span>
+        <span class="name" title="${esc(item.path)}">${esc(item.name)}</span>
+        <span class="muted">${esc(item.conv_label || '')}</span>
+        <span class="muted">${esc(item.mtime_text)}</span>
+      </label>`,
+    )
+    .join('')
+  $$('[data-missing]', box).forEach((input) =>
+    input.addEventListener('change', () => {
+      const id = Number(input.dataset.missing)
+      if (input.checked) state.missingSelected.add(id)
+      else state.missingSelected.delete(id)
+      $('#missingRemove').disabled = !state.missingSelected.size
+    }),
+  )
+}
+
+async function removeMissing() {
+  const ids = [...state.missingSelected]
+  if (!ids.length) return
+  if (!confirm(`从索引里移除 ${ids.length} 个失效条目？\n只删索引记录，不会删除磁盘上的任何文件。`)) return
+  const data = await api('/api/checkup/clear', { method: 'POST', body: JSON.stringify({ ids }) })
+  toast((data && data.message) || `已移除 ${data.removed || 0} 条`, data && data.ok ? 'ok' : 'error')
+  loadCheckup()
+  loadStats()
+}
+
+async function privacyScan() {
+  const btn = $('#privacyScanBtn')
+  btn.disabled = true
+  btn.textContent = '扫描中…'
+  const data = await api('/api/privacy/scan', { method: 'POST', body: '{}' })
+  btn.disabled = false
+  btn.textContent = '开始扫描'
+  const box = $('#privacyList')
+  if (!data || data.ok === false) {
+    box.innerHTML = `<p class="muted">${esc((data && data.message) || '扫描失败')}</p>`
+    return
+  }
+  if (!data.items.length) {
+    box.innerHTML = `<p class="muted">${esc(data.message || '没有发现敏感信息')}</p>`
+    $('#privacyTagBtn').disabled = true
+    return
+  }
+  state.privacySelected.clear()
+  box.innerHTML =
+    `<p class="muted" style="padding:2px 0">${esc(data.message)}</p>` +
+    data.items
+      .map(
+        (item) => `<label class="check-row" style="align-items:flex-start">
+          <input type="checkbox" data-privacy="${item.id}">
+          <span class="name"><strong>${esc(item.name)}</strong><br>${item.hits
+            .map((hit) => `<span class="privacy-hit">${esc(hit.type)} ${esc(hit.masked)}</span>`)
+            .join('')}</span>
+          <span class="muted">${esc(item.conv_label || '')}</span>
+          <button class="link-btn" data-privacy-open="${item.id}">详情</button>
+        </label>`,
+      )
+      .join('')
+  $$('[data-privacy]', box).forEach((input) =>
+    input.addEventListener('change', () => {
+      const id = Number(input.dataset.privacy)
+      if (input.checked) state.privacySelected.add(id)
+      else state.privacySelected.delete(id)
+      $('#privacyTagBtn').disabled = !state.privacySelected.size
+    }),
+  )
+  $$('[data-privacy-open]', box).forEach((btn) =>
+    btn.addEventListener('click', () => openDetail(Number(btn.dataset.privacyOpen))),
+  )
+}
+
+async function privacyTag() {
+  const ids = [...state.privacySelected]
+  if (!ids.length) return
+  const data = await api('/api/privacy/tag', { method: 'POST', body: JSON.stringify({ ids }) })
+  toast((data && data.message) || '已打标签', data && data.ok ? 'ok' : 'error')
+  $('#privacyTagBtn').disabled = true
+}
+
+async function loadAsrStatus() {
+  const box = $('#asrStatus')
+  if (!box) return
+  const data = await api('/api/asr/status')
+  if (!data) return
+  const badge = $('#asrProviderBadge')
+  if (badge) {
+    badge.textContent = data.provider_label || data.provider || '语音'
+    badge.classList.toggle('warn', !data.ready)
+  }
+  box.textContent = data.message || ''
+  $('#asrRunBtn').disabled = !data.ready || Boolean((data.job || {}).running)
+  if ((data.job || {}).running) {
+    $('#asrProgress').hidden = false
+    pollAsr()
+  }
+}
+
+const ASR_PROVIDERS = ['xfyun', 'qwen', 'openai', 'local']
+
+function asrSetProvider(provider) {
+  const target = ASR_PROVIDERS.includes(provider) ? provider : 'xfyun'
+  $$('.asr-provider').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.asrProvider === target)
+  })
+  $$('.asr-panel').forEach((panel) => {
+    panel.hidden = panel.dataset.asrPanel !== target
+  })
+  const hint = $('#asrConfigHint')
+  if (hint) {
+    hint.textContent = target === 'local'
+      ? '本地模型完全离线，不会上传语音；密钥不影响本地模式。'
+      : '密钥只存本机，保存后不会回显；留空表示保留原值。'
+  }
+  const result = $('#asrTestResult')
+  if (result) {
+    result.textContent = ''
+    result.className = 'asr-test-result'
+  }
+  if (target === 'local') loadAsrLocalStatus()
+}
+
+function asrFillForm(data) {
+  const cfg = (data && data.config) || {}
+  const secrets = (data && data.secrets) || {}
+  const setValue = (selector, value) => {
+    const el = $(selector)
+    if (el) el.value = value == null ? '' : String(value)
+  }
+  setValue('#asrXfyunAppId', (cfg.xfyun || {}).app_id)
+  setValue('#asrXfyunEndpoint', (cfg.xfyun || {}).endpoint)
+  setValue('#asrXfyunAccent', (cfg.xfyun || {}).accent || 'mandarin')
+  setValue('#asrQwenBase', (cfg.qwen || {}).base_url)
+  setValue('#asrQwenModel', (cfg.qwen || {}).model)
+  setValue('#asrOpenaiBase', (cfg.openai || {}).base_url)
+  setValue('#asrOpenaiModel', (cfg.openai || {}).model)
+  setValue('#asrLocalDir', (cfg.local || {}).model_dir)
+  setValue('#asrLocalDevice', (cfg.local || {}).device || 'cpu')
+  setValue('#asrLocalCompute', (cfg.local || {}).compute_type || 'int8')
+  setValue('#asrLocalSize', ((data && data.local_install) || {}).model_size || 'small')
+  setValue('#asrLanguage', cfg.language || 'zh')
+  ;['asrXfyunKey', 'asrXfyunSecret', 'asrQwenKey', 'asrOpenaiKey'].forEach((id) => setValue(`#${id}`, ''))
+  const mark = (selector, present) => {
+    const el = $(selector)
+    if (el) el.textContent = present ? '已保存' : ''
+  }
+  mark('#asrXfyunKeySaved', (secrets.xfyun || {}).api_key)
+  mark('#asrXfyunSecretSaved', (secrets.xfyun || {}).api_secret)
+  mark('#asrQwenKeySaved', (secrets.qwen || {}).api_key)
+  mark('#asrOpenaiKeySaved', (secrets.openai || {}).api_key)
+  const result = $('#asrTestResult')
+  if (result) {
+    result.textContent = ''
+    result.className = 'asr-test-result'
+  }
+  asrSetProvider(cfg.provider || 'xfyun')
+}
+
+async function loadAsrConfig(force = false) {
+  if (state.asrConfig && !force) {
+    asrFillForm(state.asrConfig)
+    return state.asrConfig
+  }
+  const data = await api('/api/asr/config')
+  if (!data) return null
+  state.asrConfig = data
+  asrFillForm(data)
+  return data
+}
+
+async function openAsrConfig() {
+  const modal = $('#asrConfigModal')
+  if (!modal) return
+  modal.hidden = false
+  const hint = $('#asrConfigHint')
+  if (hint) hint.textContent = '正在读取配置…'
+  const data = await loadAsrConfig(true)
+  if (hint) {
+    hint.textContent = data && data.path
+      ? `配置：${data.path}（升级保留）`
+      : '密钥只存本机，保存后不会回显。'
+  }
+  loadAsrLocalStatus()
+}
+
+function closeAsrConfig() {
+  const modal = $('#asrConfigModal')
+  if (modal) modal.hidden = true
+  stopAsrLocalPoll()
+}
+
+function asrCollect() {
+  const active = $('.asr-provider.active')
+  const config = {
+    provider: active ? active.dataset.asrProvider : 'xfyun',
+    language: $('#asrLanguage') ? $('#asrLanguage').value : 'zh',
+    xfyun: {
+      app_id: ($('#asrXfyunAppId') || {}).value || '',
+      endpoint: ($('#asrXfyunEndpoint') || {}).value || 'wss://iat-api.xfyun.cn/v2/iat',
+      accent: ($('#asrXfyunAccent') || {}).value || 'mandarin',
+      domain: 'iat',
+    },
+    qwen: {
+      base_url: ($('#asrQwenBase') || {}).value || '',
+      model: ($('#asrQwenModel') || {}).value || 'qwen3-asr-flash',
+    },
+    openai: {
+      base_url: ($('#asrOpenaiBase') || {}).value || '',
+      model: ($('#asrOpenaiModel') || {}).value || 'whisper-1',
+    },
+    local: {
+      model_dir: ($('#asrLocalDir') || {}).value || '',
+      device: ($('#asrLocalDevice') || {}).value || 'cpu',
+      compute_type: ($('#asrLocalCompute') || {}).value || 'int8',
+    },
+  }
+  const secrets = { xfyun: {}, qwen: {}, openai: {} }
+  const copy = (selector, provider, field) => {
+    const value = (($(selector) || {}).value || '').trim()
+    if (value) secrets[provider][field] = value
+  }
+  copy('#asrXfyunKey', 'xfyun', 'api_key')
+  copy('#asrXfyunSecret', 'xfyun', 'api_secret')
+  copy('#asrQwenKey', 'qwen', 'api_key')
+  copy('#asrOpenaiKey', 'openai', 'api_key')
+  return { config, secrets }
+}
+
+async function saveAsrConfig() {
+  const btn = $('#asrSaveBtn')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '保存中…'
+  }
+  const payload = asrCollect()
+  const data = await api('/api/asr/config', { method: 'POST', body: JSON.stringify(payload) })
+  if (btn) {
+    btn.disabled = false
+    btn.textContent = '保存配置'
+  }
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '保存失败', 'error')
+    return
+  }
+  state.asrConfig = data
+  asrFillForm(data)
+  toast('语音模型配置已保存，升级版本也会保留')
+  await loadAsrStatus()
+  loadCheckup()
+}
+
+async function testAsrConfig() {
+  const box = $('#asrTestResult')
+  const btn = $('#asrTestBtn')
+  if (box) {
+    box.textContent = '正在测试…'
+    box.className = 'asr-test-result'
+  }
+  if (btn) btn.disabled = true
+  const payload = asrCollect()
+  if (payload.config.provider === 'local' && box) box.textContent = '正在加载本地模型，首次加载可能要十几秒…'
+  const data = await api('/api/asr/config/test', { method: 'POST', body: JSON.stringify(payload) })
+  if (btn) btn.disabled = false
+  if (!data) {
+    if (box) {
+      box.textContent = '测试请求失败'
+      box.className = 'asr-test-result bad'
+    }
+    return
+  }
+  if (box) {
+    box.textContent = data.message || (data.ok ? '连接成功' : '连接失败')
+    box.className = `asr-test-result ${data.ok ? 'ok' : 'bad'}`
+  }
+  if (!data.ok) toast(data.message || '连接失败', 'error')
+}
+
+async function clearAsrKeys() {
+  if (!window.confirm('确定清除本机保存的讯飞、阿里云、OpenAI 语音密钥？配置项会保留。')) return
+  const data = await api('/api/asr/config/clear', { method: 'POST', body: '{}' })
+  if (!data) return
+  state.asrConfig = data
+  asrFillForm(data)
+  toast(data.message || '已清除语音密钥')
+  await loadAsrStatus()
+}
+
+let asrLocalPoll = null
+let asrLocalWasRunning = false
+
+function stopAsrLocalPoll() {
+  if (asrLocalPoll) {
+    window.clearInterval(asrLocalPoll)
+    asrLocalPoll = null
+  }
+}
+
+function asrLocalRender(data) {
+  if (!data) return
+  state.asrLocalStatus = data
+  const job = data.job || data.state || {}
+  const running = Boolean(job.running)
+  const stateBox = $('#asrLocalState')
+  const msg = $('#asrLocalMsg')
+  const progress = $('#asrLocalProgress')
+  const bar = $('#asrLocalBar')
+  const btn = $('#asrLocalInstallBtn')
+  const root = $('#asrLocalRoot')
+  if (root && data.root) root.textContent = data.root
+  if (msg) {
+    msg.textContent = job.message || (data.ready
+      ? '本地运行时和模型都已就绪，可以直接转写。'
+      : '首次安装约 600MB，需要联网；下载支持断点续传，失败可直接重试。')
+  }
+  if (stateBox) {
+    stateBox.className = 'local-state'
+    if (running) {
+      stateBox.textContent = `安装中 ${Math.max(0, Math.min(99, Number(job.percent) || 0))}%`
+      stateBox.classList.add('busy')
+    } else if (data.ready) {
+      stateBox.textContent = '已就绪'
+      stateBox.classList.add('ok')
+    } else if (job.error || job.stage === 'error') {
+      stateBox.textContent = '安装失败'
+      stateBox.classList.add('bad')
+    } else if (data.runtime_ready) {
+      stateBox.textContent = '缺模型'
+      stateBox.classList.add('bad')
+    } else {
+      stateBox.textContent = '未安装'
+    }
+  }
+  if (progress && bar) {
+    progress.hidden = !running
+    const pct = Math.max(0, Math.min(100, Number(job.percent) || 0))
+    bar.style.width = `${pct}%`
+  }
+  if (btn) {
+    btn.disabled = running
+    btn.textContent = running ? '正在安装…' : (data.ready ? '重新安装 / 修复' : '一键安装并部署')
+  }
+  if (running) {
+    asrLocalWasRunning = true
+    startAsrLocalPoll()
+  }
+}
+
+async function loadAsrLocalStatus() {
+  const data = await api('/api/asr/local/status')
+  if (!data) return null
+  asrLocalRender(data)
+  return data
+}
+
+function startAsrLocalPoll() {
+  if (asrLocalPoll) return
+  asrLocalPoll = window.setInterval(async () => {
+    const data = await loadAsrLocalStatus()
+    if (!data) return
+    const job = data.job || data.state || {}
+    if (!job.running) {
+      stopAsrLocalPoll()
+      if (asrLocalWasRunning) {
+        asrLocalWasRunning = false
+        if (data.ready) {
+          toast('本地 Whisper 已安装完成，可以直接转写')
+          await loadAsrConfig(true)
+          await loadAsrStatus()
+          loadCheckup()
+        } else {
+          toast(job.message || '本地 Whisper 安装未完成，请重试', 'error')
+        }
+      }
+    }
+  }, 1500)
+}
+
+async function installLocalWhisper() {
+  const btn = $('#asrLocalInstallBtn')
+  const size = ($('#asrLocalSize') || {}).value || 'small'
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = '正在启动…'
+  }
+  const msg = $('#asrLocalMsg')
+  if (msg) msg.textContent = `正在准备 ${size} 模型，安装过程可以停留在此页面查看进度…`
+  const data = await api('/api/asr/local/install', {
+    method: 'POST',
+    body: JSON.stringify({ model_size: size }),
+  })
+  if (!data || data.ok === false) {
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = '一键安装并部署'
+    }
+    toast((data && data.message) || '启动安装失败', 'error')
+    return
+  }
+  asrLocalWasRunning = true
+  asrLocalRender(data.install || data)
+  startAsrLocalPoll()
+}
+
+
+async function runAsr() {
+  const data = await api('/api/asr/transcribe', { method: 'POST', body: '{}' })
+  if (!data || data.ok === false) {
+    toast((data && data.message) || '转写失败', 'error')
+    return
+  }
+  toast(data.message || '已开始转写')
+  $('#asrProgress').hidden = false
+  pollAsr()
+}
+
+let asrPolling = false
+async function pollAsr() {
+  if (asrPolling) return
+  asrPolling = true
+  const box = $('#asrStatus')
+  const progress = $('#asrProgress')
+  try {
+    while (true) {
+      const data = await api('/api/asr/status')
+      if (!data) break
+      const job = data.job || {}
+      if (box) box.textContent = job.message || data.message || ''
+      if (progress) {
+        progress.hidden = false
+        progress.textContent = job.total
+          ? `已处理 ${job.done || 0} / ${job.total} 条 · 成功 ${job.ok || 0} · 跳过 ${job.failed || 0}`
+          : '正在准备语音识别…'
+      }
+      if (!job.running) break
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
+  } finally {
+    asrPolling = false
+    if (progress) progress.hidden = true
+    loadCheckup()
+  }
+}
+
+/* ---------------------------------------------------------------- 反查 */
+async function reverseLookupPath(path) {
+  const modal = $('#reverseModal')
+  const body = $('#reverseBody')
+  modal.hidden = false
+  body.innerHTML = '<p class="muted">正在按「大小 + 前 1MB 指纹 + SHA-256」比对本地索引…</p>'
+  const data = await api('/api/reverse', { method: 'POST', body: JSON.stringify({ path }) })
+  if (!data || data.ok === false) {
+    body.innerHTML = `<p class="muted">${esc((data && data.message) || '比对失败')}</p>`
+    return
+  }
+  if (!data.found) {
+    body.innerHTML = `<div class="reverse-file"><div><strong>${esc(data.name || '')}</strong><br><span>${fmtSize(data.size || 0)}</span></div></div>
+      <p class="muted">索引里没有这个文件。可能是没扫描到、已被清理，或者从来没发到微信 / QQ。</p>`
+    return
+  }
+  const best = data.best || {}
+  const matches = (data.matches || [])
+    .map(
+      (item) => `<div class="reverse-match">
+        <span class="state-tag" style="background:${item.same_sha ? '#e8f9f0' : '#fff4e2'};color:${item.same_sha ? '#0a7f47' : '#9a6b16'}">${item.same_sha ? '完全一致' : '同前缀'}</span>
+        <span class="name">${esc(item.conv_label || item.conv || '未归档会话')}</span>
+        <span class="muted">${esc(item.mtime_text)}</span>
+        <button class="link-btn" data-reverse-open="${item.id}">详情</button>
+      </div>`,
+    )
+    .join('')
+  const messages = (data.messages || [])
+    .map(
+      (m) => `<div class="reverse-msg"><div class="chat-hit-top"><span class="chat-hit-name">${esc(m.sender || '')}</span><span>${esc(m.ts_text)}</span></div><div class="chat-hit-text">${esc((m.text || '').slice(0, 120))}</div></div>`,
+    )
+    .join('')
+  body.innerHTML = `
+    <div class="reverse-file">
+      <div><strong>${esc(data.name || '')}</strong><br><span>${fmtSize(data.size || 0)} · ${data.exact ? 'SHA-256 完全一致' : '只有前 1MB 指纹一致'}</span></div>
+    </div>
+    <p class="sub" style="margin:0 0 8px">${esc(data.message || '')}</p>
+    ${matches}
+    ${messages ? `<h3 style="font-size:13px;margin:16px 0 8px">可能的来源消息</h3>${messages}` : '<p class="muted">索引里没有与这份文件直接关联的消息；如果要按「谁发的」追溯，建议先把聊天索引建全。</p>'}`
+  $$('[data-reverse-open]', body).forEach((btn) =>
+    btn.addEventListener('click', () => {
+      $('#reverseModal').hidden = true
+      openDetail(Number(btn.dataset.reverseOpen))
+    }),
+  )
+}
+
+async function pickReverseFile() {
+  const path = await chooseFile({ title: '选择要反查的文件' })
+  if (!path) return
+  reverseLookupPath(path)
+}
+
+function initDragDrop() {
+  const overlay = $('#dropOverlay')
+  let depth = 0
+  window.addEventListener('dragenter', (event) => {
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes('Files')) return
+    event.preventDefault()
+    depth += 1
+    overlay.hidden = false
+  })
+  window.addEventListener('dragover', (event) => {
+    if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files')) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+    }
+  })
+  window.addEventListener('dragleave', (event) => {
+    event.preventDefault()
+    depth = Math.max(0, depth - 1)
+    if (!depth) overlay.hidden = true
+  })
+  window.addEventListener('drop', (event) => {
+    event.preventDefault()
+    depth = 0
+    overlay.hidden = true
+    const files = event.dataTransfer ? event.dataTransfer.files : null
+    if (!files || !files.length) return
+    const file = files[0]
+    let path = ''
+    try {
+      if (window.wxs && window.wxs.pathForFile) path = window.wxs.pathForFile(file) || ''
+    } catch {
+      path = ''
+    }
+    if (!path) path = file.path || ''
+    if (!path) {
+      toast('拿不到文件路径：请用桌面端把文件拖进来，或点「反查文件来源」选择文件', 'error')
+      return
+    }
+    reverseLookupPath(path)
+  })
+}
+
+/* ---------------------------------------------------------------- 全局速查 */
+function focusQuickSearch() {
+  setView('search')
+  const input = $('#globalSearch')
+  if (input) {
+    input.focus()
+    input.select()
+  }
+}
+
+function initQuickSearch() {
+  if (window.wxs && window.wxs.onQuickSearch) {
+    window.wxs.onQuickSearch(focusQuickSearch)
+  }
+}
+
+function initChatControls() {
+  const input = $('#chatSearchInput')
+  if (input) {
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') runChatSearch()
+    })
+  }
+  const btn = $('#chatSearchBtn')
+  if (btn) btn.addEventListener('click', runChatSearch)
+  const hasFile = $('#chatHasFile')
+  if (hasFile) hasFile.addEventListener('change', runChatSearch)
+  const indexBtn = $('#chatIndexBtn')
+  if (indexBtn) indexBtn.addEventListener('click', () => indexChat(false))
+  const exportBtn = $('#chatExportBtn')
+  if (exportBtn) exportBtn.addEventListener('click', openChatExport)
+  const confirmBtn = $('#chatExportConfirm')
+  if (confirmBtn) confirmBtn.addEventListener('click', confirmChatExport)
+  const cancelBtn = $('#chatExportCancel')
+  if (cancelBtn) cancelBtn.addEventListener('click', closeChatExport)
+  const closeBtn = $('#closeChatExport')
+  if (closeBtn) closeBtn.addEventListener('click', closeChatExport)
+  const backdrop = $('[data-close-chat-export]')
+  if (backdrop) backdrop.addEventListener('click', closeChatExport)
+  const closeReverse = $('#closeReverse')
+  if (closeReverse) closeReverse.addEventListener('click', () => ($('#reverseModal').hidden = true))
+  const reverseBackdrop = $('[data-close-reverse]')
+  if (reverseBackdrop) reverseBackdrop.addEventListener('click', () => ($('#reverseModal').hidden = true))
+}
+
+function initCheckupControls() {
+  const run = $('#checkupRun')
+  if (run) run.addEventListener('click', runCheckup)
+  const selectAll = $('#missingSelectAll')
+  if (selectAll) {
+    selectAll.addEventListener('click', () => {
+      const boxes = $$('[data-missing]')
+      const allChecked = boxes.every((box) => box.checked)
+      boxes.forEach((box) => {
+        box.checked = !allChecked
+        const id = Number(box.dataset.missing)
+        if (box.checked) state.missingSelected.add(id)
+        else state.missingSelected.delete(id)
+      })
+      $('#missingRemove').disabled = !state.missingSelected.size
+    })
+  }
+  const remove = $('#missingRemove')
+  if (remove) remove.addEventListener('click', removeMissing)
+  const scan = $('#privacyScanBtn')
+  if (scan) scan.addEventListener('click', privacyScan)
+  const tag = $('#privacyTagBtn')
+  if (tag) tag.addEventListener('click', privacyTag)
+  const asrBtn = $('#asrRunBtn')
+  if (asrBtn) asrBtn.addEventListener('click', runAsr)
+  const asrConfigBtn = $('#asrConfigBtn')
+  if (asrConfigBtn) asrConfigBtn.addEventListener('click', openAsrConfig)
+  const asrClose = $('#closeAsrConfig')
+  if (asrClose) asrClose.addEventListener('click', closeAsrConfig)
+  const asrBackdrop = $('[data-close-asr]')
+  if (asrBackdrop) asrBackdrop.addEventListener('click', closeAsrConfig)
+  const asrSave = $('#asrSaveBtn')
+  if (asrSave) asrSave.addEventListener('click', saveAsrConfig)
+  const asrTest = $('#asrTestBtn')
+  if (asrTest) asrTest.addEventListener('click', testAsrConfig)
+  const asrClear = $('#asrClearKeys')
+  if (asrClear) asrClear.addEventListener('click', clearAsrKeys)
+  const localInstall = $('#asrLocalInstallBtn')
+  if (localInstall) localInstall.addEventListener('click', installLocalWhisper)
+  $$('.asr-provider').forEach((btn) => {
+    btn.addEventListener('click', () => asrSetProvider(btn.dataset.asrProvider))
+  })
+  const pick = $('#reversePick')
+  if (pick) pick.addEventListener('click', pickReverseFile)
+  const docCompute = $('#docSimCompute')
+  if (docCompute) docCompute.addEventListener('click', computeDocSim)
+}
+
+function initV24() {
+  initChatControls()
+  initCheckupControls()
+  initDragDrop()
+  initQuickSearch()
+}

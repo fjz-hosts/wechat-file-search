@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.5.0"
 SERVER_NAME = "chatseek"
 APP_NAME = "ChatSeek"
 REPO = "fjz-hosts/wechat-file-search"
@@ -1391,6 +1391,169 @@ class Tools:
             )
         return {"ok": False, "message": f"不支持的 action：{action}"}
 
+    # -- 聊天检索 / 导出 / 体检 / 反查 / 相似文档 / 隐私 / 语音
+    def chat_search(self, args: dict) -> dict:
+        self.backend.ensure()
+        cfg = self.cfg
+        payload = self.backend.request(
+            "/api/chat/search",
+            params={
+                "q": args.get("q") or "",
+                "session": args.get("session") or "",
+                "from": args.get("date_from") or "",
+                "to": args.get("date_to") or "",
+                "has_file": "1" if args.get("has_file") else "0",
+                "sender": args.get("sender") or "",
+                "page": int(args.get("page") or 1),
+                "size": min(int(args.get("size") or 30), MAX_PAGE),
+            },
+            timeout=120,
+        )
+        if cfg["privacy"] == "metadata":
+            items = payload.get("items") or []
+            payload["items"] = [
+                {key: value for key, value in item.items() if key in ("uid", "platform", "session", "session_label", "sender", "ts", "ts_text", "kind", "has_file")}
+                for item in items
+            ]
+            payload["content_redacted"] = True
+            payload["redaction"] = "metadata 模式：已移除聊天正文与关联文件名。"
+        return payload
+
+    def chat_index(self, args: dict) -> dict:
+        self.backend.ensure()
+        action = args.get("action") or "start"
+        if action == "status":
+            return self.backend.request("/api/chat/index", timeout=60)
+        return self.backend.request(
+            "/api/chat/index",
+            body={
+                "force": bool(args.get("force")),
+                "per_session": int(args.get("per_session") or 300),
+                "limit_sessions": int(args.get("limit_sessions") or 120),
+            },
+            timeout=60,
+        )
+
+    def chat_context(self, args: dict) -> dict:
+        self.backend.ensure()
+        if self.cfg["privacy"] != "content":
+            return {
+                "ok": False,
+                "reason": "privacy_metadata_mode",
+                "message": "上下文包含聊天正文，metadata 模式下不返回。",
+            }
+        return self.backend.request(
+            "/api/chat/context",
+            params={"uid": args.get("uid") or "", "before": int(args.get("before") or 10), "after": int(args.get("after") or 10)},
+            timeout=60,
+        )
+
+    def chat_export(self, args: dict) -> dict:
+        self.backend.ensure()
+        cfg = self.cfg
+        if not cfg.get("allow_export", True):
+            return {"ok": False, "message": "配置禁用了导出（allow_export=false）。"}
+        target = str(args.get("target") or "").strip()
+        if not target:
+            return {"ok": False, "message": "需要 target 绝对路径目录。"}
+        target_path = Path(target).expanduser()
+        if not target_path.is_absolute():
+            return {"ok": False, "message": "target 必须是绝对路径。"}
+        if self._target_inside_roots(target_path):
+            return {"ok": False, "message": "导出目录不能放在微信 / QQ 原始数据目录里，请换一个位置。"}
+        sessions = args.get("sessions") or []
+        if isinstance(sessions, str):
+            sessions = [sessions]
+        result = self.backend.request(
+            "/api/chat/export",
+            body={
+                "sessions": [str(item) for item in sessions],
+                "from": args.get("date_from") or "",
+                "to": args.get("date_to") or "",
+                "target": str(target_path),
+                "format": str(args.get("format") or "html"),
+                "zip": bool(args.get("zip", True)),
+                "attachments": bool(args.get("attachments", True)),
+            },
+            timeout=900,
+        )
+        audit("chat_export", {"sessions": len(sessions), "messages": result.get("messages")})
+        return result
+
+    def checkup(self, args: dict) -> dict:
+        self.backend.ensure()
+        action = args.get("action") or "summary"
+        if action == "run":
+            return self.backend.request("/api/checkup/run", body={}, timeout=900)
+        if action == "missing":
+            return self.backend.request("/api/checkup/missing", params={"limit": int(args.get("limit") or 500)}, timeout=120)
+        return self.backend.request("/api/checkup", timeout=60)
+
+    def reverse_lookup(self, args: dict) -> dict:
+        self.backend.ensure()
+        path = str(args.get("path") or "").strip()
+        if not path:
+            return {"ok": False, "message": "需要本机文件绝对路径。"}
+        return self.backend.request("/api/reverse", body={"path": path}, timeout=300)
+
+    def similar_docs(self, args: dict) -> dict:
+        self.backend.ensure()
+        action = args.get("action") or "groups"
+        if action == "compute":
+            return self.backend.request(
+                "/api/docs/simhash", body={"limit": int(args.get("limit") or 5000)}, timeout=900
+            )
+        return self.backend.request("/api/docs/similar", timeout=300)
+
+    def privacy_scan(self, args: dict) -> dict:
+        self.backend.ensure()
+        cfg = self.cfg
+        action = args.get("action") or "scan"
+        if action == "tag":
+            ids = [int(item) for item in (args.get("ids") or [])]
+            if not ids:
+                return {"ok": False, "message": "action=tag 需要 ids。"}
+            return self.backend.request("/api/privacy/tag", body={"ids": ids}, timeout=120)
+        if cfg["privacy"] != "content":
+            return {
+                "ok": False,
+                "reason": "privacy_metadata_mode",
+                "message": "敏感扫描需要读取正文，metadata 模式下不执行。",
+            }
+        return self.backend.request(
+            "/api/privacy/scan", body={"limit": int(args.get("limit") or 3000)}, timeout=600
+        )
+
+    def transcribe(self, args: dict) -> dict:
+        self.backend.ensure()
+        action = args.get("action") or "status"
+        if action == "status":
+            return self.backend.request("/api/asr/status", timeout=60)
+        return self.backend.request(
+            "/api/asr/transcribe", body={"limit": int(args.get("limit") or 200)}, timeout=120
+        )
+
+    def asr_config(self, args: dict) -> dict:
+        self.backend.ensure()
+        action = args.get("action") or "status"
+        if action == "test":
+            provider = str(args.get("provider") or "").strip()
+            body = {"config": {"provider": provider}} if provider else {"config": {}}
+            return self.backend.request("/api/asr/config/test", body=body, timeout=60)
+        if action == "provider":
+            provider = str(args.get("provider") or "").strip()
+            if provider not in ("xfyun", "qwen", "openai", "local"):
+                return {"ok": False, "message": "provider 只能是 xfyun / qwen / openai / local"}
+            return self.backend.request("/api/asr/config", body={"config": {"provider": provider}}, timeout=60)
+        if action == "local_status":
+            return self.backend.request("/api/asr/local/status", timeout=60)
+        if action == "install_local":
+            size = str(args.get("model_size") or "small").strip()
+            if size not in ("tiny", "base", "small"):
+                return {"ok": False, "message": "model_size 只能是 tiny / base / small"}
+            return self.backend.request("/api/asr/local/install", body={"model_size": size}, timeout=60)
+        return self.backend.request("/api/asr/config", timeout=60)
+
     # -- 密钥与隐私
     def extract_key(self, args: dict) -> dict:
         cfg = self.cfg
@@ -1665,6 +1828,129 @@ def tool_definitions() -> list[dict]:
             ),
             "annotations": {"readOnlyHint": False},
         },
+        {
+            "name": "chatseek_chat_search",
+            "description": "跨会话搜聊天记录（微信 / QQ 消息已入库时）：支持关键词、会话、日期、只看带附件。返回命中的消息、会话、发送人与关联文件。回答「谁什么时候提过这个」用这个，比逐会话翻消息快。",
+            "inputSchema": schema(
+                {
+                    "q": {"type": "string", "description": "关键词，可空"},
+                    "session": {"type": "string", "description": "可选：会话 id，来自 chatseek_chat(sessions)"},
+                    "date_from": {"type": "string", "description": "YYYY-MM-DD"},
+                    "date_to": {"type": "string", "description": "YYYY-MM-DD"},
+                    "has_file": {"type": "boolean", "default": False},
+                    "sender": {"type": "string", "description": "按发送人名称过滤"},
+                    "page": {"type": "integer", "minimum": 1, "default": 1},
+                    "size": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE, "default": 30},
+                }
+            ),
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "chatseek_chat_index",
+            "description": "建立 / 更新聊天记录索引，让聊天内容可以被关键词搜索。增量更新只补新消息；首次建立需要一段时间，可轮询 action=status 看进度。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["start", "status"], "default": "start"},
+                    "force": {"type": "boolean", "default": False, "description": "重建：忽略上次进度，重新扫每个会话"},
+                    "per_session": {"type": "integer", "minimum": 20, "maximum": 500, "default": 300},
+                    "limit_sessions": {"type": "integer", "minimum": 1, "maximum": 500, "default": 120},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "chatseek_chat_context",
+            "description": "查看某条聊天消息前后各 N 条，用来还原上下文。uid 来自 chatseek_chat_search 的结果。",
+            "inputSchema": schema(
+                {
+                    "uid": {"type": "string"},
+                    "before": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+                    "after": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+                },
+                ["uid"],
+            ),
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "chatseek_chat_export",
+            "description": "把聊天记录导出成 txt / md / html，可只导某个会话与日期范围，可同时导出附件并生成清单 CSV，可打包 zip。导出目录不能放在微信 / QQ 原始数据目录内。",
+            "inputSchema": schema(
+                {
+                    "sessions": {"type": "array", "items": {"type": "string"}, "description": "会话 id 列表；留空为全部已索引会话"},
+                    "date_from": {"type": "string", "description": "YYYY-MM-DD"},
+                    "date_to": {"type": "string", "description": "YYYY-MM-DD"},
+                    "target": {"type": "string", "description": "绝对路径目录"},
+                    "format": {"type": "string", "enum": ["html", "md", "txt"], "default": "html"},
+                    "zip": {"type": "boolean", "default": True},
+                    "attachments": {"type": "boolean", "default": True},
+                },
+                ["target"],
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "chatseek_checkup",
+            "description": "索引体检：summary 看失效文件 / 重复组 / 未识别图片 / 聊天索引规模；run 逐条核对文件是否还在磁盘；missing 列出失效条目（源文件已被微信清理）。只改索引状态，不删磁盘文件。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["summary", "run", "missing"], "default": "summary"},
+                    "limit": {"type": "integer", "minimum": 1, "default": 500},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "chatseek_reverse_lookup",
+            "description": "反查文件来源：给一个本机文件路径，按大小 + 前 1MB 指纹 + SHA-256 比对索引，回答「这个文件收没收到过、谁在哪个会话发的、有几份副本」。",
+            "inputSchema": schema({"path": {"type": "string", "description": "本机绝对路径"}}, ["path"]),
+            "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "chatseek_similar_docs",
+            "description": "文档相似度：groups 找正文高度相似的文档（同一份合同 / 课件的多个版本）与同名多版本（最终版、v2、副本）；compute 先计算 / 更新正文指纹。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["groups", "compute"], "default": "groups"},
+                    "limit": {"type": "integer", "minimum": 1, "default": 5000},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "chatseek_privacy_scan",
+            "description": "敏感信息自查：在本机扫描文档正文与图片 OCR 里的身份证号、手机号、疑似银行卡号，只返回脱敏样例；action=tag 可给选中文件批量打「敏感」标签。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["scan", "tag"], "default": "scan"},
+                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "action=tag 时要打标签的文件 id"},
+                    "limit": {"type": "integer", "minimum": 1, "default": 3000},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "chatseek_transcribe",
+            "description": "语音消息转写：status 看当前用的是讯飞 / 阿里云 / OpenAI 兼容 / 本地 faster-whisper 以及是否就绪；start 把未识别的语音转成文字写回索引。云端服务会上传音频，本地模型不上传；密钥请在 ChatSeek「语音模型设置」里填写。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["status", "start"], "default": "status"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 200},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
+        {
+            "name": "chatseek_asr_config",
+            "description": "查看或切换语音模型：status 返回当前服务、就绪状态和已保存哪些密钥（只返回布尔值）；provider 切换服务；test 用已保存密钥测连接；local_status 查看本地 Whisper 一键安装状态；install_local 启动本地运行时 + 模型安装（model_size: tiny/base/small）。出于安全考虑，此工具不接收 API Key / Secret，密钥由用户在 ChatSeek 界面填写。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["status", "provider", "test", "local_status", "install_local"], "default": "status"},
+                    "provider": {"type": "string", "enum": ["xfyun", "qwen", "openai", "local"]},
+                    "model_size": {"type": "string", "enum": ["tiny", "base", "small"], "default": "small"},
+                }
+            ),
+            "annotations": {"readOnlyHint": False},
+        },
     ]
 
 
@@ -1691,6 +1977,16 @@ TOOL_HANDLERS = {
     "chatseek_chat": lambda t, a: t.chat(a),
     "chatseek_extract_key": lambda t, a: t.extract_key(a),
     "chatseek_set_privacy": lambda t, a: t.set_privacy(a),
+    "chatseek_chat_search": lambda t, a: t.chat_search(a),
+    "chatseek_chat_index": lambda t, a: t.chat_index(a),
+    "chatseek_chat_context": lambda t, a: t.chat_context(a),
+    "chatseek_chat_export": lambda t, a: t.chat_export(a),
+    "chatseek_checkup": lambda t, a: t.checkup(a),
+    "chatseek_reverse_lookup": lambda t, a: t.reverse_lookup(a),
+    "chatseek_similar_docs": lambda t, a: t.similar_docs(a),
+    "chatseek_privacy_scan": lambda t, a: t.privacy_scan(a),
+    "chatseek_transcribe": lambda t, a: t.transcribe(a),
+    "chatseek_asr_config": lambda t, a: t.asr_config(a),
 }
 
 

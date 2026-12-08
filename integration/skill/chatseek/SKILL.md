@@ -1,7 +1,7 @@
 ---
 name: chatseek
-description: 本机微信 / QQ 附件检索与原始文件交付。查最近图片、文件、文档正文、图片 OCR、重复文件、清理、导出；用户要原图 / 原文件时直接把微信 / QQ 原始文件发给用户。索引与解密都在本机，默认直接读取正文 / OCR / 聊天内容。
-version: "1.2.0"
+description: 本机微信 / QQ 附件检索与原始文件交付。查最近图片、文件、文档正文、图片 OCR、跨会话聊天内容、失效文件、重复 / 相似文档、敏感信息，做文件来源反查、聊天导出、语音转写（讯飞 / 阿里云 / OpenAI 兼容 / 本地）、清理；用户要原图 / 原文件时直接把微信 / QQ 原始文件发给用户。索引与解密都在本机，默认直接读取正文 / OCR / 聊天内容。
+version: "1.5.0"
 ---
 
 # ChatSeek 本地检索技能
@@ -14,6 +14,11 @@ version: "1.2.0"
 - “把这张原图 / 这份原文件发我。”
 - “微信 / QQ 里有多少重复文件？能清出多少空间？”
 - “我最近和谁聊过？聊天记录里有没有提到某件事？”
+- “这句话是谁什么时候说的？把上下文给我看看。”
+- “这周收到的文件里，有没有源文件已经被微信清理了？”
+- “我桌面上这份合同，是不是有人发过我？谁发的？”
+- “这份课件改了几版？最终版是哪一份？”
+- “这些材料里有没有身份证号 / 手机号泄露？”
 
 不适用：与微信 / QQ 本地附件无关的通用搜索、联网新闻、网页内容。
 
@@ -94,6 +99,19 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 | 数据目录 | `chatseek_roots` |
 | 切微信 / QQ | `chatseek_platform(platform="qq")` |
 | 聊天记录 | `chatseek_chat(action="status" / "sessions" / "messages")` |
+| **跨会话搜聊天内容** | **`chatseek_chat_search(q="关键词", has_file=false)`** |
+| 建 / 更新聊天索引 | `chatseek_chat_index(action="start")`，进度用 `action="status"` |
+| 看某条消息上下文 | `chatseek_chat_context(uid="...")` |
+| 导出聊天记录（含附件） | `chatseek_chat_export(sessions=[...], target="绝对路径", format="html")` |
+| 索引体检 / 失效文件 | `chatseek_checkup(action="summary" / "run" / "missing")` |
+| 反查文件有没有人发过 | `chatseek_reverse_lookup(path="绝对路径")` |
+| 相似文档 / 同名多版本 | `chatseek_similar_docs(action="groups")`，先 `action="compute"` |
+| 敏感信息自查 | `chatseek_privacy_scan(action="scan")`，`action="tag"` 打标签 |
+| 语音消息转文字 | `chatseek_transcribe(action="status" / "start")`；服务与密钥在 ChatSeek「语音模型设置」里选 |
+| 查看 / 切换语音服务 | `chatseek_asr_config(action="status" / "provider" / "test" / "local_status" / "install_local")`；不通过 MCP 传 API Key |
+| 一键安装本地 Whisper | `chatseek_asr_config(action="install_local", model_size="tiny" / "base" / "small")`；装到 `data/local-whisper`，升级保留 |
+
+语音隐私边界：讯飞 / 阿里云 / OpenAI 兼容服务会把音频上传到对应厂商；本地 faster-whisper 完全不出本机。API Key / Secret 只让用户在 ChatSeek「语音模型设置」里填，不要通过 MCP 参数传递。
 
 检索技巧：
 
@@ -102,6 +120,21 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 - 聊天记录先 `chatseek_chat(action="sessions")` 拿会话，再对目标会话调 `messages`；个别公众号 / 空会话可能返回 0 条，换一个最近有 `summary` 的普通会话重试；
 - 先宽后窄：先 `q` 或时间范围，再按 `category` 过滤；
 - `size` 最大 100，默认 30，别一次拉太多。
+
+### 聊天内容检索（v1.3 新增）
+
+1. 先看 `chatseek_chat_search` 返回的 `total`；为 0 时调 `chatseek_chat_index(action="status")` 看 `index.messages`，索引为空就先 `action="start"` 建索引（首次会按会话逐个入库，可轮询进度）。
+2. 拿到命中后，用 `chatseek_chat_context(uid=...)` 还原前后 10 条，回答“当时在聊什么”。
+3. 命中项带 `files` 时，可直接 `chatseek_send_file` 把附件发给用户。
+4. 要交接 / 留档时用 `chatseek_chat_export`；导出目录不能放进微信 / QQ 原始目录。
+5. metadata 模式不会返回聊天正文，也不会执行 `privacy_scan`。
+
+### 体检、反查与相似文档
+
+- `chatseek_checkup(action="run")` 只改索引状态（alive / missing），**不会删磁盘文件**；`missing` 列出的文件点开是打不开的，导出前先提示用户。
+- `chatseek_reverse_lookup` 支持任意本机文件，命中后返回会话、时间、副本数；如果返回 `found=false`，说明索引里没有，不要说成“被删了”。
+- `chatseek_similar_docs` 先用 `compute` 再 `groups`；正文相似是基于 simhash 的近似判断，汇报时用“高度相似”，不要断言“完全相同”。
+- 扫描件只有重复水印时不会参与相似比对，这是有意为之。
 
 ---
 
@@ -139,7 +172,10 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 | 图片搜不到文字 | `chatseek_enrich` 跑 OCR；确认 `ocr_indexed > 0` |
 | 微信图片打不开 / 发不出 | 缺图片密钥；让用户在 ChatSeek 界面提取，或开启 `allow_key_extract`，再重试 `chatseek_send_file` |
 | QQ 聊天为空 | 需要先在 ChatSeek 里提取 QQ 密钥 |
-| 工具列表里没有 `chatseek_send_file` | MCP 还是旧版；运行 `scripts\bootstrap.ps1` 或在 ChatSeek 点「接入 Agent → 同步 MCP 与技能」，重启客户端 |
+| 工具列表里没有 chatseek_send_file | MCP 还是旧版；运行 `scripts\bootstrap.ps1` 或在 ChatSeek 点「接入 Agent → 同步 MCP 与技能」，重启客户端 |
+| 工具列表里没有 `chatseek_chat_search` | MCP 低于 1.3.0；同步 MCP 与技能后重启客户端 |
+| 聊天搜索 total=0 但确实聊过 | 先 `chatseek_chat_index(action="start")`，首次索引只覆盖最近 120 个会话 × 300 条，可调大 |
+| 语音转写提示未就绪 | 到 ChatSeek「体检 → 语音模型设置」选服务：讯飞填 AppID / APIKey / APISecret；阿里云填百炼 API Key；本地 faster-whisper 需 `pip install faster-whisper` 并准备模型目录 |
 | 工具列表里没有 chatseek | MCP 没注册成功；运行 `scripts\bootstrap.ps1` 或 `register.ps1`，重启客户端 |
 
 ---
@@ -152,6 +188,7 @@ python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --list-tools
 python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1]}"
 ```
 
-`--selftest` 返回 `ok=true`、后端版本、索引数量，才算可用；`--list-tools` 应能看到 20 个工具（含 `chatseek_send_file`）。
+`--selftest` 返回 `ok=true`、后端版本、索引数量，才算可用；`--list-tools` 应能看到 32 个工具（含 `chatseek_send_file` 与 v1.5 的聊天检索、体检、反查、相似文档、隐私扫描、语音转写、语音服务配置、本地 Whisper 一键安装）。
+
 
 

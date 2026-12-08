@@ -3,7 +3,7 @@
 设计目标：
 1. 用户只需要填 Base URL / 模型 / API Key，就能在软件里直接使用；
 2. 工具能力与 Trae / DSH 接入 MCP 后完全一致，复用 integration/chatseek_mcp.py
-   的 20 个工具，不重写检索、解密、清理逻辑；
+   的 31 个工具，不重写检索、解密、清理逻辑；
 3. 模型走 OpenAI 兼容的 /chat/completions + function calling；
 4. 原始文件可直发：send_file 返回的路径会作为文件卡片交给前端；
 5. 删除仍要求用户在对话里明确确认，避免模型自行执行。

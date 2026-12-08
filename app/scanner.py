@@ -190,6 +190,12 @@ class ScanJob:
                 summary = f"索引完成：新增 {self._state['added']} · 更新 {self._state['updated']} · 移除 {self._state['removed']}"
             self._patch(running=False, stage="done", done=total, percent=100, message=summary, finished_at=now)
             try:
+                from . import chatindex
+
+                chatindex.link_missing_files(platform_key)
+            except Exception:
+                pass
+            try:
                 if settings.load().get("auto_enrich", True):
                     from . import enrich
 
