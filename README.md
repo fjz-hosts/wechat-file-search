@@ -2,6 +2,8 @@
 
 ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支持 **微信** 与 **QQ**，自动发现本机数据目录，把聊天里收到的文档、图片、视频、语音建成索引，支持中文全文检索、重复文件识别、批量导出与清理。
 
+![ChatSeek 概览](docs/screenshots/overview.jpg)
+
 - Windows 桌面端（Electron 壳 + 本机 Python 服务），双击即用
 - 左侧一键切换「微信 / QQ」，两个平台各自独立的目录、索引、统计与重复文件视图
 - 内置 AI 助手：填自己的 Base URL、模型名；远程服务填 API Key，本机模型可留空，不用配置 MCP；也可把能力接进 Trae / DeepSeek Harness
@@ -12,6 +14,20 @@ ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支�
 - 应用内可查看从 v1.0.0 到当前版本的全部更新日志
 
 > 更名前叫 **WeSeek**（只支持微信）。2.0.0 起支持 QQ，因此更名为 ChatSeek；旧版索引与设置会自动迁移。
+
+## 界面一览
+
+> 截图用的是示例微信 / QQ 目录，文件名和正文都是演示数据，不涉及任何真实聊天记录。
+
+| 文件检索 | 文件详情 |
+| --- | --- |
+| ![文件检索](docs/screenshots/search.jpg) | ![文件详情](docs/screenshots/detail.jpg) |
+| 文件名与文档正文一起搜，命中处高亮；可按类型、时间、会话过滤，也能直接写 `type:pdf`、`size:>50M` | 点开就是详情：大小、时间、归档月份、正文摘录，可定位原目录、复制路径或导出 |
+
+| 重复文件 | 图片与视频 |
+| --- | --- |
+| ![重复文件](docs/screenshots/duplicates.jpg) | ![图片检索](docs/screenshots/qq-media.jpg) |
+| 先按大小 + 前 1MB 指纹粗筛，点「逐字节校验」确认完全一致后才允许清理 | 微信图片解密后可预览，QQ 图片、视频封面直接读；图片 OCR 结果一起进检索 |
 
 ## 能力总览
 
@@ -187,6 +203,10 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 - 不上传原始文件、聊天库到应用服务器；微信图片解密只在内存/临时目录进行，不注入、不修改微信进程。AI 需要原文件时只在本机准备副本并交给当前用户。
 - QQ 聊天密钥只存在数据目录的 `config.json`，解密与 OCR 的临时文件写 `data/temp/`；不修改 QQ 数据库，不上传密钥。
 - 开发约定：新增任何本地文件（缓存、临时文件、导出、日志、状态）都必须用 `app/paths.py` 的 `home_dir()` / `temp_dir()` / `cache_dir()` 取路径，不要再写 `%APPDATA%`、`%LOCALAPPDATA%` 或 `%TEMP%`。
+
+![设置](docs/screenshots/settings.jpg)
+
+*设置页：扫描开关、索引与缓存位置、跨设备快照都集中在这里，路径可以自己打开核对。*
 
 ## 已知限制
 
