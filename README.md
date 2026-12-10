@@ -2,6 +2,10 @@
 
 ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支持 **微信** 与 **QQ**，自动发现本机数据目录，把聊天里收到的文档、图片、视频、语音建成索引，支持中文全文检索、重复文件识别、批量导出与清理。
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0a7ea4)
+[![Latest Release](https://img.shields.io/github/v/release/fjz-hosts/wechat-file-search)](https://github.com/fjz-hosts/wechat-file-search/releases)
+
 ![ChatSeek 概览](docs/screenshots/overview.jpg)
 
 - Windows 桌面端（Electron 壳 + 本机 Python 服务），双击即用
@@ -220,6 +224,12 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 - 语音转写是可选能力：在「体检 → 语音消息转写 → 语音模型设置」里选服务。讯飞适合中文短语音（每日免费额度），阿里云 / OpenAI 兼容接口会上传音频，本地 faster-whisper 完全离线；本地模型点「一键安装本地 Whisper」即可自动装运行时和模型，位置在 `data\local-whisper`，升级 / 覆盖安装会保留。未配置好时只提示，不影响其它功能。语音配置存在 `data\voice.json` 与 `data\voice.key`。当前覆盖 QQ `Ptt/amr`，微信 4.x 语音不在附件目录。
 - 相似文档是近似判断（simhash），只用于「找版本」，不用于判定两份文件字节相同；纯水印扫描件会被排除。
 - `Alt+Space` 全局速查仅在 Electron 桌面端生效；若被系统或其它软件占用，会自动退到 `Ctrl+Shift+Space`，都失败时仍可从托盘「查文件」进入。
+
+## 开源协议
+
+- 本项目自身代码以 [MIT](LICENSE) 协议开源，可自由使用、修改、再分发，包括商业用途。
+- `app/tools/qqkey/` 目录为第三方组件（`QQBackup/qq-win-db-key`），**不适用 MIT 协议**，遵循其原有的非商用开源协议，仅限个人非商业使用；商业使用或对外分发前须取得原作者书面许可。自己分发时请单独处理该目录的授权，或替换为自己的实现。
+- 应用名称、图标（`brand/`）与界面设计不在代码协议范围内。二次分发请更换名称与图标，避免用户混淆来源。
 
 ## 开发文档
 
