@@ -28,6 +28,10 @@ DEFAULTS: dict[str, Any] = {
     "auto_index": True,
     # 结果排序默认值
     "default_sort": "mtime_desc",
+    # 语义检索：本地 bge-small-zh 向量召回，模型未安装时自动跳过
+    "semantic": True,
+    # 语义模型目录（留空 = data/models/bge-small-zh）
+    "semantic_dir": "",
     # 二期开关：图片解密与 OCR（默认开启，密钥缺失时自动提示）
     "image_decode": True,
     "ocr_enabled": True,

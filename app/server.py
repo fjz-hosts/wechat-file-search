@@ -20,6 +20,7 @@ from . import query as query_syntax
 from . import phash, portable
 from . import context
 from . import asr, chatindex, checkup, docsim
+from . import semantic as semantic_mod
 from .detect import accounts_of
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -562,6 +563,7 @@ class Api:
         conv = parsed["conv"] or query.get("conv", [""])[0]
         fav_only = query.get("fav", ["0"])[0] in ("1", "true")
         group = query.get("group", [""])[0] == "conv"
+        semantic = query.get("semantic", ["1"])[0] not in ("0", "false", "off")
         result = db.search(
             parsed["q"],
             category,
@@ -575,6 +577,7 @@ class Api:
             conv,
             fav_only,
             group,
+            semantic,
         )
         result["raw_query"] = raw
         result["parsed"] = {
@@ -1118,6 +1121,15 @@ class Api:
     def asr_local_install(self, body: dict | None = None) -> dict:
         return asr.install_local(str((body or {}).get("model_size") or "small"))
 
+    def semantic_status(self) -> dict:
+        return semantic_mod.status()
+
+    def semantic_install(self) -> dict:
+        return semantic_mod.install()
+
+    def semantic_build(self, body: dict | None = None) -> dict:
+        return semantic_mod.start_build(bool((body or {}).get("force")))
+
     def asr_start(self, body: dict | None = None) -> dict:
         return asr.job().start(limit=_safe_int((body or {}).get("limit"), 200))
 
@@ -1571,6 +1583,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.asr_config_get())
             if route == "/api/asr/local/status":
                 return self._json(api.asr_local_status())
+            if route == "/api/semantic/status":
+                return self._json(api.semantic_status())
             if route == "/api/chat/messages":
                 sid = urllib.parse.parse_qs(parsed.query).get("session", [""])[0]
                 rows = chat.messages(sid, limit=500)
@@ -1656,6 +1670,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/asr/config/test": lambda: api.asr_config_test(body),
             "/api/asr/config/clear": lambda: api.asr_config_clear(),
             "/api/asr/local/install": lambda: api.asr_local_install(body),
+            "/api/semantic/install": lambda: api.semantic_install(),
+            "/api/semantic/build": lambda: api.semantic_build(body),
             "/api/agent/chat/stream": lambda: api.agent_chat_stream(self, body),
             "/api/shutdown": lambda: {"ok": True},
         }

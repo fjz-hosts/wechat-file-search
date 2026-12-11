@@ -8,6 +8,7 @@ datas = [("app/static", "app/static"), ("app/changelog.json", "app"),
 binaries = []
 hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
                  "pypinyin", "pypinyin.pinyin_dict",
+                 "numpy", "onnxruntime", "onnxruntime.capi", "tokenizers",
                  "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client",
                  "av", "websocket"]
 for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",
@@ -38,7 +39,6 @@ a = Analysis(
         "doctest",
         "torch",
         "pygame",
-        "numpy",
         "matplotlib",
         "pandas",
         "scipy",

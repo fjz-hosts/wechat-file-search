@@ -587,6 +587,27 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
 
       <div class="panel">
+        <div class="panel-head">
+          <h2>语义检索</h2>
+          <span class="tag muted-tag" id="semanticBadge">读取中</span>
+        </div>
+        <p class="panel-desc">用本地小模型（bge-small-zh，约 23 MB）理解「上次那个消防改造的方案」这类说法。模型只在本机运行，正文与搜索词都不出网。</p>
+        <div class="setting-row">
+          <div>
+            <strong>语义召回</strong>
+            <p id="semanticStatus">正在读取语义索引状态…</p>
+            <p class="muted">关键词结果不足一页时，额外补充语义相近的文件；首次启用需要下载模型，之后在后台建索引。</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="semanticEnabled" /><span></span></label>
+        </div>
+        <div class="progress" id="semanticProgress" hidden><i id="semanticProgressBar"></i></div>
+        <div class="row-actions" style="margin-top:10px">
+          <button class="btn primary sm" id="semanticInstallBtn">下载并启用</button>
+          <button class="btn ghost sm" id="semanticBuildBtn">重建语义索引</button>
+        </div>
+      </div>
+
+      <div class="panel">
         <div class="panel-head"><h2>跨设备与同步</h2></div>
         <p class="panel-desc">只交换索引元数据（文件名、大小、时间、所属会话）和收藏标签，不包含正文、图片和原始文件。</p>
         <div class="setting-row">

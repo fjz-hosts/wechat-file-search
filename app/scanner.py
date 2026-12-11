@@ -347,6 +347,8 @@ class ScanJob:
                     "INSERT INTO texts(file_id, body) VALUES(?,?)", (file_id, body[:60000])
                 )
             conn.execute("DELETE FROM archive_entry WHERE file_id=?", (file_id,))
+            # 内容变了，旧向量作废，等语义索引重建时补
+            conn.execute("DELETE FROM vec WHERE file_id=?", (file_id,))
             if entries:
                 conn.executemany(
                     "INSERT OR IGNORE INTO archive_entry(file_id, entry, size) VALUES(?,?,?)",
@@ -379,6 +381,7 @@ class ScanJob:
             conn.execute("DELETE FROM file_fts WHERE rowid=?", (file_id,))
             conn.execute("DELETE FROM py_fts WHERE rowid=?", (file_id,))
             conn.execute("DELETE FROM archive_entry WHERE file_id=?", (file_id,))
+            conn.execute("DELETE FROM vec WHERE file_id=?", (file_id,))
         if remove_ids:
             conn.commit()
             with self._lock:

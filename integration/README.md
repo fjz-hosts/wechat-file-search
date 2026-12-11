@@ -14,17 +14,17 @@ chatseek_mcp.py  ── 只连 127.0.0.1 ──▶  ChatSeek 后端 (app/server.
    └──────────────────────────────▶  index.db + 原始附件
 ```
 
-当前版本：MCP `1.5.0`，技能 `1.5.0`，32 个工具；客户端 `2.1.0` 起自带 AI 助手。
+当前版本：MCP `1.7.0`，技能 `1.7.0`，33 个工具；客户端 `2.1.0` 起自带 AI 助手。
 
 ---
 
 ## 零、不想配置 MCP？用客户端内置 AI 助手
 
-ChatSeek 2.1.0 左侧新增 **「AI 助手」**：内置 Agent，复用同一套 32 个工具，不需要安装 MCP、不需要改 `mcp.json` / `cordis.patch.yml`。
+ChatSeek 2.1.0 左侧新增 **「AI 助手」**：内置 Agent，复用同一套 33 个工具，不需要安装 MCP、不需要改 `mcp.json` / `cordis.patch.yml`。
 
 - 只需要在「模型设置」里填 Base URL、模型名；远程服务填 API Key，本机 Ollama / LM Studio 可留空。
 - 模型名可点「获取」自动读取，下拉选择；也支持 DeepSeek、硅基流动、OpenAI、本机 Ollama。
-- 内置助手会把同一份 `SKILL.md` 并进系统提示，行为和 Trae / DSH 里配置好 MCP + Skills 基本一致；工具仍是那 32 个。
+- 内置助手会把同一份 `SKILL.md` 并进系统提示，行为和 Trae / DSH 里配置好 MCP + Skills 基本一致；工具仍是那 33 个。
 - 要原文件时，助手会直接生成文件卡片，可打开或定位；和 `chatseek_send_file` 的能力一致。
 - 配置只存本机，页面只显示掩码；不想用可以直接忽略，原有检索与外部 MCP 接入都不受影响。
 - 如果团队统一用 Trae / DSH，仍建议按下面的方式接入 MCP，把能力带进日常 IDE。
@@ -41,7 +41,7 @@ ChatSeek 主界面右上角新增 **「接入 Agent」**：
 | Trae | `mcp.json` 完整配置、技能目录、重启与斜杠用法 |
 | DeepSeek Harness | `cordis.patch.yml` 配置、技能中心、`/chatseek` 用法 |
 | 其他客户端 | 通用 `mcpServers` JSON、CLI 兜底、`register.ps1` |
-| 用法与工具 | 授权边界、典型问法、32 个工具清单 |
+| 用法与工具 | 授权边界、典型问法、33 个工具清单 |
 
 底部 **「同步 MCP 与技能」** 会做四件事：
 
@@ -350,7 +350,7 @@ python "<安装目录>\data\mcp\chatseek_mcp.py" --selftest
 - content 实测：文档正文 2,929 字、OCR 索引 210、聊天 100 个会话、最近会话 500 条消息可读；
 - 补 OCR 实测：158 张待处理图片，100 张识别出文字，索引 `ocr_indexed` 从 0 增至 210；OCR 文本可被 FTS 检索命中；
 - **原文件直发实测：微信 `.dat` 图片解密为 1706×1280 JPEG，文档 SHA-256 与原文件一致；`/api/file/raw` 返回带 UTF-8 文件名的下载流；**
-- MCP `initialize` / `tools/list`（32 个工具）/ `tools/call` 握手正常；
+- MCP `initialize` / `tools/list`（33 个工具）/ `tools/call` 握手正常；
 - 两个 MCP 实例同时启动时，通过 `<安装目录>\data\mcp-runtime.json` 复用同一后端。
 
 > OCR 与微信图片解密依赖本机环境；首次使用请先跑一次 `chatseek_enrich`。

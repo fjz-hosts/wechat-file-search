@@ -9,5 +9,9 @@ websocket-client>=1.7
 # faster-whisper>=1.0
 # 拼音 / 首字母检索（可选：不装则自动降级为普通检索）
 pypinyin>=0.53
+# 本地语义检索（bge-small-zh ONNX；不装则语义召回自动跳过）
+numpy>=1.26
+onnxruntime>=1.17
+tokenizers>=0.20
 # 图标生成脚本用（非运行时）
 Pillow>=10.0

@@ -202,6 +202,15 @@ CREATE TABLE IF NOT EXISTS docsim (
     computed_at REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_docsim_sim ON docsim(sim);
+
+-- 语义向量：bge-small-zh 的 512 维 float16，只在装了模型时使用
+CREATE TABLE IF NOT EXISTS vec (
+    file_id INTEGER PRIMARY KEY,
+    model TEXT NOT NULL DEFAULT '',
+    dim INTEGER NOT NULL DEFAULT 0,
+    vec BLOB NOT NULL,
+    updated_at REAL NOT NULL DEFAULT 0
+);
 """
 
 
@@ -449,6 +458,7 @@ def search(
     conv: str = "",
     fav_only: bool = False,
     group_conv: bool = False,
+    semantic: bool = False,
 ) -> dict:
     from .text import loose_expr, query_expr
 
@@ -458,6 +468,8 @@ def search(
     offset = (page - 1) * size
     order = _SORTS.get(sort, "f.mtime DESC")
     where, params = _filters(q, category, date_from, date_to, platform, filters, conv, fav_only)
+    semantic_scores: dict[int, float] = {}
+    semantic_added = 0
 
     conn = connect()
     try:
@@ -513,7 +525,61 @@ def search(
             sql = f"SELECT f.* FROM files f {'WHERE ' + where if where else ''} ORDER BY {order} LIMIT ? OFFSET ?"
             rows = conn.execute(sql, [*params, size, offset]).fetchall()
 
+        # 语义补充：只在第一页、有关键词、模型与索引就绪时做。
+        # 关键词结果不足一页，或者本来就走的是宽松匹配（单字 OR / LIKE，排序不靠谱）时，
+        # 才让语义参与，避免把精确命中的顺序打乱。
+        loose_engine = used in ("fts_loose", "like", "none", "")
+        if semantic and q and page == 1 and (len(rows) < size or loose_engine):
+            try:
+                from . import semantic as semantic_mod
+
+                hits = semantic_mod.search(q, platform=platform, where=where, params=params)
+            except Exception:
+                hits = []
+            if hits:
+                seen_ids = {int(row["id"]) for row in rows}
+                # 宽松匹配（单字 OR / LIKE）排序不可靠：语义分数足够高的直接前置，
+                # 让「消防改造」这种描述性查询先看到真正相关的文件；其余一律补在末尾。
+                strong_first = loose_engine and any(float(h["score"]) >= 0.55 for h in hits)
+                front: list[dict] = []
+                back: list[dict] = []
+                for hit in hits:
+                    score = float(hit["score"])
+                    if score < 0.50:  # 太弱的不展示，避免“语义相关”变成噪音
+                        continue
+                    if hit["id"] in seen_ids:
+                        # 已经由关键词命中的，也记下语义分数，结果上标「语义相关」
+                        semantic_scores[int(hit["id"])] = score
+                        continue
+                    if strong_first and score >= 0.55 and len(front) < 10:
+                        front.append(hit)
+                    elif len(back) < 12:
+                        back.append(hit)
+                    else:
+                        continue
+                    seen_ids.add(hit["id"])
+                    semantic_scores[int(hit["id"])] = score
+                picked = front + back
+                if picked:
+                    semantic_added = len(picked)
+                    marks = ",".join("?" for _ in picked)
+                    extra = conn.execute(
+                        f"SELECT f.* FROM files f WHERE f.id IN ({marks})",
+                        [hit["id"] for hit in picked],
+                    ).fetchall()
+                    by_id = {int(row["id"]): row for row in extra}
+                    head = [by_id[int(hit["id"])] for hit in front if int(hit["id"]) in by_id]
+                    tail = [by_id[int(hit["id"])] for hit in back if int(hit["id"]) in by_id]
+                    rows = (head + list(rows) + tail)[:size]
+                    total = max(total, len(rows))
+
         items = _rows_to_items(conn, rows, q)
+        if semantic_scores:
+            for item in items:
+                score = semantic_scores.get(item["id"])
+                if score is not None:
+                    item["semantic_hit"] = True
+                    item["semantic_score"] = round(float(score), 3)
         result = {
             "query": q,
             "total": total,
@@ -523,6 +589,8 @@ def search(
             "engine": used,
             "items": items,
         }
+        if semantic:
+            result["semantic"] = {"added": semantic_added, "matched": len(semantic_scores)}
         if conv:
             result["conv"] = conv
         if group_conv:
@@ -943,6 +1011,7 @@ def remove_files(ids: list[int]) -> None:
         conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
         conn.execute(f"DELETE FROM py_fts WHERE rowid IN ({marks})", ids)
         conn.execute(f"DELETE FROM archive_entry WHERE file_id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM vec WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM file_msg WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM docsim WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
@@ -961,6 +1030,7 @@ def detach_files(ids: list[int]) -> None:
         conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
         conn.execute(f"DELETE FROM py_fts WHERE rowid IN ({marks})", ids)
         conn.execute(f"DELETE FROM archive_entry WHERE file_id IN ({marks})", ids)
+        conn.execute(f"DELETE FROM vec WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM file_msg WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM docsim WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)

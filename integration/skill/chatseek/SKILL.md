@@ -1,7 +1,7 @@
 ---
 name: chatseek
-description: 本机微信 / QQ 附件检索与原始文件交付。查最近图片、文件、文档正文、图片 OCR、跨会话聊天内容、失效文件、重复 / 相似文档、敏感信息，做文件来源反查、聊天导出、语音转写（讯飞 / 阿里云 / OpenAI 兼容 / 本地）、清理；用户要原图 / 原文件时直接把微信 / QQ 原始文件发给用户。索引与解密都在本机，默认直接读取正文 / OCR / 聊天内容。
-version: "1.5.0"
+description: 本机微信 / QQ 附件检索与原始文件交付。查最近图片、文件、文档正文、图片 OCR、压缩包内文件名、跨会话聊天内容、失效文件、重复 / 相似文档、敏感信息，做文件来源反查、聊天导出、语音转写（讯飞 / 阿里云 / OpenAI 兼容 / 本地）、清理；支持拼音 / 首字母与发送者检索，模型就绪时还能按语义找「上次那个消防改造的方案」这类描述；用户要原图 / 原文件时直接把微信 / QQ 原始文件发给用户。索引与解密都在本机，默认直接读取正文 / OCR / 聊天内容。
+version: "1.7.0"
 ---
 
 # ChatSeek 本地检索技能
@@ -86,6 +86,10 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 | --- | --- |
 | 最近发了什么 | `chatseek_recent_media(days=7, category="图片")` |
 | 按关键词找文件 | `chatseek_search(q="关键词")` |
+| 拼音 / 首字母找 | `chatseek_search(q="hetong")`、`q="zs"`（张三缩写，也可能命中同缩写词） |
+| 谁发过的 | `chatseek_search(q="人:张三 合同")` |
+| 描述性找（语义） | `chatseek_search(q="上次那个消防改造的方案")`，模型就绪时自动补召回 |
+| 语义模型状态 / 安装 / 重建 | `chatseek_semantic(action="status" / "install" / "build")` |
 | 按时间找 | `chatseek_search(date_from="2026-11-01", date_to="2026-11-30")` |
 | 补做图片 OCR | `chatseek_enrich(redo_ocr=true)` |
 | 看某个文件详情 | `chatseek_file_detail(id=...)` |
@@ -117,6 +121,10 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 
 - 中文支持单字与二元组，短词也能命中；
 - 文件名和正文一起搜；OCR 结果也进同一索引；
+- 拼音与首字母直接当关键词：`hetong`、`yusuanbiao`、`zs`；连写拼音会按音节切分，词中间也能命中；
+- 按发送者：`人:张三`、`发送者:李老师`、`发件人:王五`，可与关键词组合（`人:张三 合同`）；
+- 压缩包只读文件名清单（zip），`q` 命中包内条目时结果会带 `archive_count`；
+- 模型就绪时，关键词结果不足一页会用本地向量补召回，结果带 `semantic_score`；`chatseek_semantic(action="status")` 先确认是否已安装；
 - 聊天记录先 `chatseek_chat(action="sessions")` 拿会话，再对目标会话调 `messages`；个别公众号 / 空会话可能返回 0 条，换一个最近有 `summary` 的普通会话重试；
 - 先宽后窄：先 `q` 或时间范围，再按 `category` 过滤；
 - `size` 最大 100，默认 30，别一次拉太多。
@@ -188,7 +196,7 @@ python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --list-tools
 python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --cli send_file --args "{\"ids\":[1]}"
 ```
 
-`--selftest` 返回 `ok=true`、后端版本、索引数量，才算可用；`--list-tools` 应能看到 32 个工具（含 `chatseek_send_file` 与 v1.5 的聊天检索、体检、反查、相似文档、隐私扫描、语音转写、语音服务配置、本地 Whisper 一键安装）。
+`--selftest` 返回 `ok=true`、后端版本、索引数量，才算可用；`--list-tools` 应能看到 33 个工具（含 `chatseek_send_file`，以及 v1.7 的语义检索 `chatseek_semantic`，v1.5 的聊天检索、体检、反查、相似文档、隐私扫描、语音转写、语音服务配置、本地 Whisper 一键安装）。
 
 
 

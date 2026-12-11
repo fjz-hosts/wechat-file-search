@@ -925,6 +925,7 @@ function renderResults() {
       const badges = []
       if (item.has_text) badges.push('<span class="tag green">正文已索引</span>')
       if (item.pinyin_hit) badges.push('<span class="tag muted-tag">拼音命中</span>')
+      if (item.semantic_score) badges.push(`<span class="tag green">语义相关 ${Math.round(item.semantic_score * 100)}%</span>`)
       if (item.archive_count) badges.push(`<span class="tag muted-tag">压缩包 ${fmtNum(item.archive_count)} 个文件</span>`)
       if (item.sender) badges.push(`<span class="tag muted-tag">${esc(item.sender)} 发的</span>`)
       if (item.category === '图片') {
@@ -1706,6 +1707,58 @@ async function loadSettings() {
   }
   const ocr = $('#ocrEnabled')
   if (ocr) ocr.checked = state.settings.ocr_enabled !== false
+  const semEnabled = $('#semanticEnabled')
+  if (semEnabled) semEnabled.checked = state.settings.semantic !== false
+  loadSemanticStatus()
+}
+
+let semanticTimer = 0
+
+async function loadSemanticStatus() {
+  const box = $('#semanticStatus')
+  if (!box) return
+  const data = await api('/api/semantic/status')
+  if (!data) return
+  const job = data.job || {}
+  const badge = $('#semanticBadge')
+  if (badge) {
+    badge.textContent = !data.ready
+      ? '未安装'
+      : job.running
+        ? '处理中'
+        : data.indexed
+          ? `已索引 ${fmtNum(data.indexed)}/${fmtNum(data.total)}`
+          : '模型已就绪'
+    badge.classList.toggle('warn', !data.ready)
+  }
+  const installBtn = $('#semanticInstallBtn')
+  if (installBtn) {
+    installBtn.disabled = Boolean(data.ready || job.running)
+    installBtn.textContent = data.ready ? '模型已安装' : '下载并启用'
+  }
+  const buildBtn = $('#semanticBuildBtn')
+  if (buildBtn) buildBtn.disabled = Boolean(!data.ready || job.running)
+  box.textContent = job.running
+    ? job.message || '处理中…'
+    : data.ready
+      ? `已索引 ${fmtNum(data.indexed)} / ${fmtNum(data.total)} 个文件 · 模型 ${data.model}`
+      : `还没有下载模型；安装后会索引 ${fmtNum(data.total)} 个文件`
+  const progress = $('#semanticProgress')
+  if (job.running) {
+    if (progress) {
+      progress.hidden = false
+      const bar = $('#semanticProgressBar')
+      if (bar) bar.style.width = `${Math.max(2, job.percent || 0)}%`
+    }
+    if (!semanticTimer) {
+      semanticTimer = setTimeout(() => {
+        semanticTimer = 0
+        loadSemanticStatus()
+      }, 1200)
+    }
+  } else if (progress) {
+    progress.hidden = true
+  }
 }
 
 function renderMediaStatus(data) {
@@ -4857,6 +4910,28 @@ function initCheckupControls() {
   if (pick) pick.addEventListener('click', pickReverseFile)
   const docCompute = $('#docSimCompute')
   if (docCompute) docCompute.addEventListener('click', computeDocSim)
+  const semToggle = $('#semanticEnabled')
+  if (semToggle)
+    semToggle.addEventListener('change', async (event) => {
+      const on = event.target.checked
+      await api('/api/settings', { method: 'POST', body: JSON.stringify({ semantic: on }) })
+      state.settings.semantic = on
+      toast(on ? '语义召回已开启' : '语义召回已关闭')
+    })
+  const semInstall = $('#semanticInstallBtn')
+  if (semInstall)
+    semInstall.addEventListener('click', async () => {
+      const data = await api('/api/semantic/install', { method: 'POST', body: '{}' })
+      toast((data && data.message) || '已开始下载语义模型')
+      loadSemanticStatus()
+    })
+  const semBuild = $('#semanticBuildBtn')
+  if (semBuild)
+    semBuild.addEventListener('click', async () => {
+      const data = await api('/api/semantic/build', { method: 'POST', body: JSON.stringify({ force: true }) })
+      toast((data && data.message) || '已开始重建语义索引')
+      loadSemanticStatus()
+    })
 }
 
 function initV24() {

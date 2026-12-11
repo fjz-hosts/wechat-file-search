@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.7.0"
 SERVER_NAME = "chatseek"
 APP_NAME = "ChatSeek"
 REPO = "fjz-hosts/wechat-file-search"
@@ -929,6 +929,7 @@ class Tools:
                 "sort": args.get("sort") or "relevance",
                 "page": int(args.get("page") or 1),
                 "size": size,
+                "semantic": "1" if args.get("semantic", True) else "0",
             },
             timeout=120,
         )
@@ -938,6 +939,22 @@ class Tools:
             result["content_redacted"] = True
             result["redaction"] = "metadata 模式：已移除正文、OCR 与搜索摘要；文件元数据完整。"
         return result
+
+    def semantic(self, args: dict) -> dict:
+        self.backend.ensure()
+        action = str(args.get("action") or "status").lower()
+        if action == "install":
+            data = self.backend.request("/api/semantic/install", body={}, timeout=90)
+        elif action == "build":
+            data = self.backend.request(
+                "/api/semantic/build", body={"force": bool(args.get("force"))}, timeout=60
+            )
+        elif action == "status":
+            data = self.backend.request("/api/semantic/status", timeout=30)
+        else:
+            raise ValueError("action 只能是 status / install / build")
+        data["ok"] = True
+        return data
 
     def recent_media(self, args: dict) -> dict:
         days = max(1, min(int(args.get("days") or 7), 3650))
@@ -1643,19 +1660,31 @@ def tool_definitions() -> list[dict]:
         },
         {
             "name": "chatseek_search",
-            "description": "检索微信 / QQ 附件索引：文件名 + 文档正文 + 图片 OCR 文本。默认 content 模式直接回正文与 OCR 命中；metadata 模式只回元数据。",
+            "description": "检索微信 / QQ 附件索引：文件名 + 文档正文 + 图片 OCR 文本 + 压缩包内文件名。支持拼音与首字母（hetong / zhangsan / zuoweibiao）、发送者筛选（人:张三）、扩展名与时间语法；模型已就绪时还会按语义补召回「上次那个消防改造的方案」这类描述性说法。默认 content 模式直接回正文与 OCR 命中；metadata 模式只回元数据。",
             "inputSchema": schema(
                 {
-                    "q": {"type": "string", "description": "关键词，可空"},
+                    "q": {"type": "string", "description": "关键词或自然语言描述，可空；支持拼音/首字母与 人:/发送者: 语法"},
                     "category": {"type": "string", "enum": CATEGORIES},
                     "date_from": {"type": "string", "description": "YYYY-MM-DD"},
                     "date_to": {"type": "string", "description": "YYYY-MM-DD"},
                     "sort": {"type": "string", "enum": ["relevance", "mtime_desc", "mtime_asc", "size_desc", "size_asc"]},
                     "page": {"type": "integer", "minimum": 1, "default": 1},
                     "size": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE, "default": 30},
+                    "semantic": {"type": "boolean", "default": True, "description": "关键词不足一页时用本地向量模型补召回；默认开启，模型未安装时自动跳过"},
                 }
             ),
             "annotations": {"readOnlyHint": True},
+        },
+        {
+            "name": "chatseek_semantic",
+            "description": "本地语义检索（bge-small-zh 向量）：status 查看模型与索引进度，install 下载模型（约 23 MB）并建索引，build 重建索引。全部在本机运行，正文与查询不出网。",
+            "inputSchema": schema(
+                {
+                    "action": {"type": "string", "enum": ["status", "install", "build"], "default": "status"},
+                    "force": {"type": "boolean", "default": False, "description": "action=build 时先清空旧向量再全量重算"},
+                }
+            ),
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
         },
         {
             "name": "chatseek_recent_media",
@@ -1987,6 +2016,7 @@ TOOL_HANDLERS = {
     "chatseek_privacy_scan": lambda t, a: t.privacy_scan(a),
     "chatseek_transcribe": lambda t, a: t.transcribe(a),
     "chatseek_asr_config": lambda t, a: t.asr_config(a),
+    "chatseek_semantic": lambda t, a: t.semantic(a),
 }
 
 
