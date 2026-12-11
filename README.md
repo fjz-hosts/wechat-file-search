@@ -132,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
    - 不再出现「下一步」「选择安装目录」「创建快捷方式」等任何向导页；
    - 自动沿用上次安装目录、快捷方式与安装范围；
    - 安装完自动启动新版本；
-5. 本地索引、设置、对话记录、登录状态都在安装目录下的 `data`（如 `D:\WeSeek\data`），更新不会丢；
+5. 本地索引、设置、对话记录、登录状态都在安装目录下的 `data`（如 `D:\ChatSeek\data`），更新不会丢；
 6. v2.0.1 起更新源按实测速度排序：优先 `gh-proxy.org`、`ghproxy.imciel.com`、`ghfast.top`，再回退 `hk.gh-proxy.com`、`gh.monlor.com`、GitHub 直连，最后才是 `gh-proxy.com`。
 
 > 首次安装仍然允许选择安装目录；只有「更新」是完全静默的。

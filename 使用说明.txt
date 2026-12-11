@@ -41,7 +41,7 @@ ChatSeek · 使用说明
     两边的图片都支持 Windows 本地 OCR，图片里的字也能搜到。
 
 四、数据位置
-  安装版：安装目录下的 data 文件夹（例如装在 D:\WeSeek 就是 D:\WeSeek\data）。
+  安装版：安装目录下的 data 文件夹（例如装在 D:\ChatSeek 就是 D:\ChatSeek\data）。
           设置页「索引与缓存位置」会显示当前实际路径，旁边有「打开目录」按钮。
   · 索引、缓存、配置、发件箱、QQ 解密临时文件、日志、自动更新下载的安装包，
     以及界面缓存与登录态，全部放在这里，不再写系统盘 C:。
@@ -90,7 +90,7 @@ ChatSeek · 使用说明
 九、接入 AI Agent（MCP / 技能）
   右上角「接入 Agent」可以把这个项目的检索能力交给 Trae、DeepSeek Harness
   或其他支持 MCP 的 AI 使用，里面按客户端写了完整的安装与用法。
-  · 快速接入：一键把 MCP 服务同步到安装目录的 data\mcp（例如 D:\WeSeek\data\mcp），
+  · 快速接入：一键把 MCP 服务同步到安装目录的 data\mcp（例如 D:\ChatSeek\data\mcp），
     并把技能同步到 ~/.dsh/skills/chatseek 与 ~/.trae-cn/skills/chatseek。
   · Trae：按弹窗里的 JSON 写入 MCP 设置，重启后技能面板出现 chatseek，
     支持斜杠时直接输入 /chatseek 帮我查最近 30 天的图片。

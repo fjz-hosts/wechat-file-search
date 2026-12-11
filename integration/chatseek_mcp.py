@@ -223,7 +223,7 @@ def resolve_home(dev: Path | None = None, install: Path | None = None) -> str | 
         candidates.append(dev / "data")
     if install:
         candidates.append(install / "data")
-    # 安装版的数据目录在 <安装目录>\data（例如 D:\WeSeek\data），优先于任何
+    # 安装版的数据目录在 <安装目录>\data（例如 D:\ChatSeek\data），优先于任何
     # %APPDATA% / %LOCALAPPDATA% 旧位置，避免 C 盘再存一份
     for found in candidate_installs():
         candidates.append(found / "data")

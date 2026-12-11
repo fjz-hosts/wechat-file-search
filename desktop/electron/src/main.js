@@ -26,7 +26,7 @@ app.setAppUserModelId(APP_ID)
 app.setName(APP_NAME)
 
 // 所有本地数据都放「用户选定的安装目录」下，不再默认写系统盘 C:。
-// 安装版：<安装目录>\data（例如 D:\WeSeek\data）
+// 安装版：<安装目录>\data（例如 D:\ChatSeek\data）
 //   ├─ index.db / config.json / outbox / media / cache  ← 业务数据
 //   ├─ desktop\  ← Electron 的 localStorage、缓存、登录态
 //   ├─ logs\     ← desktop.log / server.log

@@ -112,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
   "mcpServers": {
     "chatseek": {
       "command": "C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
-      "args": ["D:\\WeSeek\\data\\mcp\\chatseek_mcp.py"],
+      "args": ["D:\\ChatSeek\\data\\mcp\\chatseek_mcp.py"],
       "env": { "CHATSEEK_MCP_PRIVACY": "content" }
     }
   }
@@ -167,7 +167,7 @@ DSH 的 MCP 由 `@deepseek-ai/dsh-mcp-manager` 管理，不改 `mcp.json`，而�
         transport: stdio
         command: 'C:\Users\Administrator\AppData\Local\Programs\Python\Python313\python.exe'
         args:
-          - 'D:\WeSeek\data\mcp\chatseek_mcp.py'
+          - 'D:\ChatSeek\data\mcp\chatseek_mcp.py'
         env:
           CHATSEEK_MCP_PRIVACY: content
           CHATSEEK_PROJECT: 'F:\Desktop\微信附件与聊天记录本地检索工具'

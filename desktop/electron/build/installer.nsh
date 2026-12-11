@@ -14,6 +14,62 @@
     SetSilent silent
   ${endIf}
 
+  ; ── 目录改名：产品 2.x 叫 WeSeek，装的是 <盘>:\WeSeek；3.x 定名 ChatSeek，
+  ;    升级时把整个目录搬到 <盘>:\ChatSeek，旧路径不再保留。
+  ;    必须在这里做（customInit 已在 initMultiUser 之后，$INSTDIR 已经是上次的安装路径），
+  ;    这样后面的旧卸载器与新安装都在新目录上完成。
+  ${if} ${isUpdated}
+    StrCpy $R8 "$INSTDIR" "" -7           ; 末 7 个字符
+    ${if} $R8 == "\WeSeek"
+      StrCpy $R9 "$INSTDIR" -7            ; 去掉 "\WeSeek"，留下盘符
+      StrCpy $R9 "$R9\ChatSeek"
+      ${ifNot} ${FileExists} "$R9\*.*"    ; 新目录已存在就不动，避免覆盖
+        ; 数据先挪到新目录同级（<新安装目录>-data），旧卸载器只会删 WeSeek
+        ${if} ${FileExists} "$INSTDIR\data\*.*"
+          ${if} ${FileExists} "$R9-data\*.*"
+            Rename "$R9-data" "$R9-data-legacy"
+          ${endIf}
+          ClearErrors
+          Rename "$INSTDIR\data" "$R9-data"
+          ${ifNot} ${FileExists} "$R9-data\*.*"
+            ${if} ${Silent}
+              SetErrorLevel 3
+            ${else}
+              MessageBox MB_ICONSTOP|MB_OK "ChatSeek 的数据目录正被占用，本次更新已中止。$\r$\n$\r$\n请退出 ChatSeek（含任务栏托盘图标）后重新安装，本地索引不会丢失。"
+            ${endIf}
+            Abort
+          ${endIf}
+        ${endIf}
+        ClearErrors
+        Rename "$INSTDIR" "$R9"
+        ${ifNot} ${FileExists} "$R9\*.*"
+          ; 目录搬不动（文件被占用）：把数据放回去，旧版本继续可用，不硬来
+          ${if} ${FileExists} "$R9-data\*.*"
+            Rename "$R9-data" "$INSTDIR\data"
+          ${endIf}
+          ${if} ${Silent}
+            SetErrorLevel 3
+          ${else}
+            MessageBox MB_ICONSTOP|MB_OK "无法把安装目录从 WeSeek 改名为 ChatSeek（文件被占用），本次更新已中止。$\r$\n$\r$\n请退出 ChatSeek（含任务栏托盘图标）后重新安装。"
+          ${endIf}
+          Abort
+        ${endIf}
+        StrCpy $INSTDIR "$R9"
+        ; 立刻把新路径写回注册表，下次静默更新才能找到它
+        WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
+      ${endIf}
+    ${endIf}
+  ${endIf}
+
+  ; ── 全新安装：有 D 盘就默认装到 D:\ChatSeek，数据跟着走，不写系统盘 C:
+  ${ifNot} ${isUpdated}
+    ${ifNot} ${FileExists} "$INSTDIR\*.*"
+      ${if} ${FileExists} "D:\*.*"
+        StrCpy $INSTDIR "D:\ChatSeek"
+      ${endIf}
+    ${endIf}
+  ${endIf}
+
   ; 数据放在 <安装目录>\data。升级时旧卸载器会把整个 $INSTDIR 搬走再删，
   ; 先把 data 挪到同级目录（<安装目录>-data），装完在 customInstall 里挪回。
   ${if} ${FileExists} "$INSTDIR\data\*.*"

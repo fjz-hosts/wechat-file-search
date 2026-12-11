@@ -35,7 +35,7 @@ python "<ChatSeek 数据目录>\mcp\chatseek_mcp.py" --cli <工具名> --args "<
 powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" -Install
 ```
 
-它会把 MCP 服务放到 `<ChatSeek 数据目录>\mcp\chatseek_mcp.py`（安装在 D 盘就是 `D:\WeSeek\data\mcp`），并在源码运行时自动带上 `CHATSEEK_PROJECT`。
+它会把 MCP 服务放到 `<ChatSeek 数据目录>\mcp\chatseek_mcp.py`（安装在 D 盘就是 `D:\ChatSeek\data\mcp`），并在源码运行时自动带上 `CHATSEEK_PROJECT`。
 
 首次使用严格按下面顺序，不要跳步：
 
@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File "<技能目录>\scripts\bootstrap.ps1" 
 要点：
 
 - 图片会自动解密成 `jpg`，不会再是 `.dat`；文档、视频、语音按原文件名复制。
-- 默认目录是数据目录下的 `outbox`（安装在 D 盘就是 `D:\WeSeek\data\outbox`；开发模式在项目 `data\outbox`），可用 `target` 指定其他绝对路径。
+- 默认目录是数据目录下的 `outbox`（安装在 D 盘就是 `D:\ChatSeek\data\outbox`；开发模式在项目 `data\outbox`），可用 `target` 指定其他绝对路径。
 - 批量最多 20 个；`items[].bytes` 是实际大小，`failed` 会说明哪些文件失败。
 - 同时给了 `items[].url`（`http://127.0.0.1:<端口>/api/file/raw?id=...`），适合在客户端里直接打开或下载。
 - 微信图片解密失败时返回明确原因：先在 ChatSeek 界面提取图片密钥，或 `chatseek_enrich(try_key=true)`。
