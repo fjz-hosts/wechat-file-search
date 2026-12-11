@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import db, detect, platforms, settings
-from .text import MAX_ANY_BYTES, extract, tokens_text
+from .text import MAX_ANY_BYTES, archive_entries, extract
 
 _WRITE_LOCK = threading.RLock()
 
@@ -276,6 +276,11 @@ class ScanJob:
         if meta["category"] == "文档":
             body, state = extract(path, size)
 
+        # 压缩包内文件名：只读目录，不解压，失败不影响入库
+        entries: list[dict] = []
+        if Path(path).suffix.lower() in {".zip"}:
+            entries = archive_entries(path)
+
         conv = str(meta.get("conv") or "")
         labels = getattr(self, "_labels", None) or {}
         conv_label = labels.get(conv, "") if conv else ""
@@ -341,11 +346,13 @@ class ScanJob:
                 conn.execute(
                     "INSERT INTO texts(file_id, body) VALUES(?,?)", (file_id, body[:60000])
                 )
-            conn.execute("DELETE FROM file_fts WHERE rowid=?", (file_id,))
-            conn.execute(
-                "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
-                (file_id, tokens_text(meta["name"]), tokens_text(body[:120000])),
-            )
+            conn.execute("DELETE FROM archive_entry WHERE file_id=?", (file_id,))
+            if entries:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO archive_entry(file_id, entry, size) VALUES(?,?,?)",
+                    [(file_id, entry["entry"], entry["size"]) for entry in entries],
+                )
+            db._write_fts(conn, file_id, meta["name"], body)
 
         if state == "ok" and body:
             self._bump("text_ok")
@@ -370,6 +377,8 @@ class ScanJob:
             conn.execute("DELETE FROM files WHERE id=?", (file_id,))
             conn.execute("DELETE FROM texts WHERE file_id=?", (file_id,))
             conn.execute("DELETE FROM file_fts WHERE rowid=?", (file_id,))
+            conn.execute("DELETE FROM py_fts WHERE rowid=?", (file_id,))
+            conn.execute("DELETE FROM archive_entry WHERE file_id=?", (file_id,))
         if remove_ids:
             conn.commit()
             with self._lock:

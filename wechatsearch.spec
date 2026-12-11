@@ -7,6 +7,7 @@ datas = [("app/static", "app/static"), ("app/changelog.json", "app"),
          ("integration/skill/chatseek", "integration/skill/chatseek")]
 binaries = []
 hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
+                 "pypinyin", "pypinyin.pinyin_dict",
                  "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client",
                  "av", "websocket"]
 for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",

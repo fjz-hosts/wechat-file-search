@@ -57,6 +57,14 @@ def main() -> int:
     print(f"WXS_HOME={paths.home_dir()}", flush=True)
     print(f"WXS_READY {url} v{__version__}", flush=True)
 
+    # 老库升级后补拼音索引，后台跑，不挡启动
+    try:
+        from . import pinyin_index
+
+        pinyin_index.start()
+    except Exception:
+        pass
+
     if not embedded and not args.no_browser:
         # 浏览器直连也要带 token：接口只认这个进程自己
         token_url = f"{url}/?token={security.current_token()}"

@@ -924,6 +924,9 @@ function renderResults() {
       const isSelected = selected.has(item.id)
       const badges = []
       if (item.has_text) badges.push('<span class="tag green">正文已索引</span>')
+      if (item.pinyin_hit) badges.push('<span class="tag muted-tag">拼音命中</span>')
+      if (item.archive_count) badges.push(`<span class="tag muted-tag">压缩包 ${fmtNum(item.archive_count)} 个文件</span>`)
+      if (item.sender) badges.push(`<span class="tag muted-tag">${esc(item.sender)} 发的</span>`)
       if (item.category === '图片') {
         if (item.thumb) badges.push('<span class="tag green">已解密</span>')
         else badges.push('<span class="tag muted-tag">待识别</span>')
@@ -946,7 +949,9 @@ function renderResults() {
         ? `<div class="result-snippet">${highlight(item.snippet, q)}</div>`
         : item.category === '图片' && !item.thumb
           ? `<div class="result-snippet">图片已加密，识别后可预览并搜索图片文字</div>`
-          : ''
+          : item.archive_count && q
+            ? `<div class="result-snippet">命中压缩包内文件名，点开可看清单</div>`
+            : ''
       const cover = item.thumb
         ? `<img src="/api/preview?id=${item.id}" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:10px" />`
         : item.cover
@@ -1184,8 +1189,29 @@ async function openDetail(id) {
     rows.push(['尺寸', `${data.width} × ${data.height}`])
   }
   if (data.ocr_text) rows.push(['OCR', `识别到 ${fmtNum(data.ocr_text.length)} 字`])
+  if (data.sender) rows.push(['发送者', data.sender])
   $('#detailMeta').innerHTML = rows.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join('')
   $('#detailPath').textContent = data.path
+
+  const archiveSection = $('#detailArchiveSection')
+  if (archiveSection) {
+    const entries = data.archive || []
+    if (!entries.length) {
+      archiveSection.hidden = true
+      $('#detailArchive').innerHTML = ''
+    } else {
+      archiveSection.hidden = false
+      $('#detailArchiveCount').textContent = `共 ${fmtNum(data.archive_total || entries.length)} 个文件`
+      $('#detailArchive').innerHTML = entries
+        .map(
+          (entry) => `<div class="check-row">
+            <div class="name">${esc(entry.entry)}</div>
+            <span class="muted">${entry.size ? fmtSize(entry.size) : ''}</span>
+          </div>`,
+        )
+        .join('')
+    }
+  }
 
   const section = $('#detailTextSection')
   state.detailFull = false

@@ -42,6 +42,7 @@ _KEYS = {
     "before": "before", "until": "before", "to": "before", "之前": "before",
     "conv": "conv", "conversation": "conv", "会话": "conv", "聊天": "conv", "群": "conv",
     "tag": "tag", "标签": "tag",
+    "sender": "sender", "from_sender": "sender", "人": "sender", "发送者": "sender", "发件人": "sender",
 }
 
 
@@ -128,6 +129,8 @@ def parse(query: str) -> dict:
             filters["mtime_min" if key == "after" else "mtime_max"] = stamp
         elif key == "conv":
             conv = value
+        elif key == "sender":
+            filters["sender"] = value
         elif key == "tag":
             tag = value
     if filters.get("exts"):

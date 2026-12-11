@@ -17,8 +17,51 @@ MAX_STORE_CHARS = 60_000                   # 存下来做高亮片段的最大�
 PDF_MAX_PAGES = 40
 
 TEXT_EXTS = {".txt", ".md", ".html", ".htm", ".py", ".csv", ".json", ".log", ".rtf"}
+ARCHIVE_EXTS = {".zip"}
+MAX_ARCHIVE_ENTRIES = 5000
 _WS_RE = re.compile(r"[ \t\u3000]+")
 _BLANK_RE = re.compile(r"\n{3,}")
+
+
+def _zip_name(info: zipfile.ZipInfo) -> str:
+    """zip 里的中文名：有 UTF-8 标记直接信；否则按 cp437 还原再试 utf-8 / gb18030。"""
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    try:
+        raw = name.encode("cp437")
+    except Exception:
+        return name
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            decoded = raw.decode(encoding)
+            if decoded:
+                return decoded
+        except Exception:
+            continue
+    return name
+
+
+def archive_entries(path: str | Path, limit: int = MAX_ARCHIVE_ENTRIES) -> list[dict]:
+    """列出 zip 内的文件名（不读内容），用于「压缩包内也能搜」。"""
+    path = Path(path)
+    if path.suffix.lower() not in ARCHIVE_EXTS:
+        return []
+    out: list[dict] = []
+    try:
+        with zipfile.ZipFile(path) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                name = _zip_name(info).replace("\\", "/")[:300]
+                if not name:
+                    continue
+                out.append({"entry": name, "size": int(info.file_size or 0)})
+                if len(out) >= limit:
+                    break
+    except Exception:
+        return []
+    return out
 
 
 def _clean(text: str) -> str:

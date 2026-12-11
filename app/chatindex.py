@@ -283,6 +283,21 @@ def _looks_like_file(kind: str, text: str) -> bool:
     return bool(_FILE_RE.search(text or ""))
 
 
+def _stamp_sender(conn, file_id: int, uid: str = "", sender: str = "") -> None:
+    """把发送者回写到 files.sender，只在为空时写，避免多个来源互相覆盖。"""
+    try:
+        if not sender and uid:
+            row = conn.execute("SELECT sender FROM chat_msg WHERE uid=?", (uid,)).fetchone()
+            sender = str(row["sender"] or "") if row else ""
+        if sender:
+            conn.execute(
+                "UPDATE files SET sender=? WHERE id=? AND (sender IS NULL OR sender='')",
+                (str(sender)[:60], int(file_id)),
+            )
+    except Exception:
+        pass
+
+
 def _link_message(conn, platform: str, session: str, uid: str, kind: str, text: str, ts: float) -> int:
     """把消息里提到的文件名对到索引文件；图片/视频/语音再按「会话 + 时间」兜底。"""
     linked = 0
@@ -308,6 +323,8 @@ def _link_message(conn, platform: str, session: str, uid: str, kind: str, text: 
             "INSERT OR IGNORE INTO file_msg(file_id, uid, confidence, created_at) VALUES(?,?,?,?)",
             (int(chosen["id"]), uid, confidence, time.time()),
         )
+        if cursor.rowcount:
+            _stamp_sender(conn, int(chosen["id"]), uid)
         linked += cursor.rowcount or 0
     if linked:
         return linked
@@ -327,6 +344,8 @@ def _link_message(conn, platform: str, session: str, uid: str, kind: str, text: 
             "INSERT OR IGNORE INTO file_msg(file_id, uid, confidence, created_at) VALUES(?,?,?,?)",
             (int(row["id"]), uid, 0.5, time.time()),
         )
+        if cursor.rowcount:
+            _stamp_sender(conn, int(row["id"]), uid)
         linked += cursor.rowcount or 0
     return linked
 
@@ -348,7 +367,7 @@ def link_missing_files(platform: str, limit: int = 2000) -> int:
             if not kind:
                 continue
             msg = conn.execute(
-                """SELECT uid FROM chat_msg WHERE platform=? AND session=? AND kind=?
+                """SELECT uid, sender FROM chat_msg WHERE platform=? AND session=? AND kind=?
                    AND abs(ts-?) <= 180 ORDER BY abs(ts-?) LIMIT 1""",
                 (platform, row["conv"], kind, float(row["mtime"]), float(row["mtime"])),
             ).fetchone()
@@ -358,6 +377,8 @@ def link_missing_files(platform: str, limit: int = 2000) -> int:
                 "INSERT OR IGNORE INTO file_msg(file_id, uid, confidence, created_at) VALUES(?,?,?,?)",
                 (int(row["id"]), msg["uid"], 0.5, time.time()),
             )
+            if cursor.rowcount:
+                _stamp_sender(conn, int(row["id"]), sender=str(msg["sender"] or ""))
             linked += cursor.rowcount or 0
         conn.commit()
     finally:

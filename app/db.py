@@ -88,6 +88,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS file_fts USING fts5(
     tokenize='unicode61'
 );
 
+-- 拼音索引：rowid = files.id，只放汉字转出的拼音 token（ascii 分词）
+CREATE VIRTUAL TABLE IF NOT EXISTS py_fts USING fts5(
+    py,
+    tokenize='ascii'
+);
+
+-- 压缩包条目：zip 里的文件名也进检索，详情页可展开看清单
+CREATE TABLE IF NOT EXISTS archive_entry (
+    file_id INTEGER NOT NULL,
+    entry TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(file_id, entry)
+);
+CREATE INDEX IF NOT EXISTS idx_archive_file ON archive_entry(file_id);
+
 -- 收藏 / 标签 / 备注：只存本机，可整体导出成 JSON 同步到别的设备
 CREATE TABLE IF NOT EXISTS marks (
     file_id INTEGER PRIMARY KEY,
@@ -218,6 +233,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "conv": "TEXT",
         "conv_label": "TEXT",
         "state": "TEXT NOT NULL DEFAULT 'alive'",
+        "sender": "TEXT",
     }
     for name, ddl in additions.items():
         if name not in columns:
@@ -229,6 +245,40 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_conv ON files(platform, conv)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_name ON files(platform, name)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_files_state ON files(platform, state)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sender ON files(platform, sender)")
+
+
+def _write_fts(conn: sqlite3.Connection, file_id: int, name: str, body: str = "", ocr: str = "") -> None:
+    """统一维护 file_fts 与 py_fts。
+
+    所有写索引的地方（扫描 / OCR / 语音转写 / 压缩包）都走这里，避免某条路径
+    漏掉拼音列或压缩包条目。
+    """
+    from . import pinyin
+    from .text import tokens_text
+
+    entries = ""
+    try:
+        rows = conn.execute(
+            "SELECT entry FROM archive_entry WHERE file_id=? ORDER BY entry LIMIT 600", (int(file_id),)
+        ).fetchall()
+        entries = "\n".join(str(row["entry"]) for row in rows)
+    except sqlite3.OperationalError:
+        entries = ""
+    combined = "\n".join(part for part in (body or "", ocr or "", entries) if part)
+
+    conn.execute("DELETE FROM file_fts WHERE rowid=?", (int(file_id),))
+    conn.execute(
+        "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
+        (int(file_id), tokens_text(name or ""), tokens_text(combined[:120000])),
+    )
+
+    conn.execute("DELETE FROM py_fts WHERE rowid=?", (int(file_id),))
+    if pinyin.available():
+        py = pinyin.tokens((name or "") + "\n" + combined)
+        # 没有汉字也要落一行占位，回填时才不会把纯英文文件名当成「没处理」
+        conn.execute("INSERT INTO py_fts(rowid, py) VALUES(?,?)", (int(file_id), py or "0"))
+
 
 
 def get_meta(key: str, default: str = "") -> str:
@@ -252,14 +302,7 @@ def set_media(file_id: int, state: str, ocr_text: str, width: int = 0, height: i
         row = conn.execute("SELECT name FROM files WHERE id=?", (file_id,)).fetchone()
         body = conn.execute("SELECT body FROM texts WHERE file_id=?", (file_id,)).fetchone()
         if row:
-            from .text import tokens_text
-
-            combined = (body["body"] if body else "") + "\n" + (ocr_text or "")
-            conn.execute("DELETE FROM file_fts WHERE rowid=?", (file_id,))
-            conn.execute(
-                "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
-                (file_id, tokens_text(row["name"]), tokens_text(combined[:120000])),
-            )
+            _write_fts(conn, file_id, row["name"], body["body"] if body else "", ocr_text or "")
         conn.commit()
     finally:
         conn.close()
@@ -381,6 +424,15 @@ def _filters(
         params.append(f"%{tag}%")
     if fav_only:
         where.append("f.id IN (SELECT file_id FROM marks WHERE fav = 1)")
+    # 发送者：优先用回写的 sender 列，老数据用「文件-消息」关联兜底
+    sender = filters.get("sender")
+    if sender:
+        where.append(
+            "(f.sender LIKE ? OR f.id IN ("
+            "SELECT fm.file_id FROM file_msg fm JOIN chat_msg m ON m.uid = fm.uid "
+            "WHERE m.sender LIKE ?))"
+        )
+        params.extend([f"%{sender}%", f"%{sender}%"])
     return (" AND ".join(where), params)
 
 
@@ -434,6 +486,27 @@ def search(
                     rows, total = _like_page(conn, q, where, params, order, size, offset)
                     used = "like"
                     match_expr = ""
+                # 精确命中不足一页时，用拼音 / 首字母索引补召回（只对字母查询生效）
+                if page == 1 and len(rows) < size:
+                    py_rows, py_total, py_expr = _py_page(conn, q, where, params, size)
+                    if py_rows:
+                        before = len(rows)
+                        seen_ids = {int(row["id"]) for row in rows}
+                        merged = list(rows)
+                        for row in py_rows:
+                            if len(merged) >= size:
+                                break
+                            if int(row["id"]) not in seen_ids:
+                                seen_ids.add(int(row["id"]))
+                                merged.append(row)
+                        if len(merged) > before:
+                            rows = merged
+                            if before == 0:
+                                total = py_total
+                                used = "pinyin"
+                                match_expr = py_expr
+                            else:
+                                total = max(total, len(merged))
         else:
             count_sql = "SELECT COUNT(*) AS c FROM files f" + (" WHERE " + where if where else "")
             total = conn.execute(count_sql, params).fetchone()["c"]
@@ -474,6 +547,10 @@ def _conv_facets(conn, used, match_expr, where, params, q, total) -> list[dict]:
             source = "files f"
             cond = "WHERE (f.name LIKE ? OR f.id IN " + body_ids + ")" + (" AND " + where if where else "")
             args = [like, like, *params]
+        elif used == "pinyin" and match_expr:
+            source = "py_fts JOIN files f ON f.id = py_fts.rowid"
+            cond = "WHERE py_fts MATCH ?" + (" AND " + where if where else "")
+            args = [match_expr, *params]
         else:
             source = "files f"
             cond = "WHERE " + where if where else ""
@@ -539,6 +616,41 @@ def _like_page(conn, q, where, params, order, size, offset):
     return rows, total
 
 
+def _py_page(conn, q, where, params, size):
+    """拼音 / 首字母兜底：只对字母查询生效，结果排在精确命中之后。"""
+    from .pinyin import expr as py_expr
+    from .pinyin import fallback_expr
+
+    # 先整词前缀（命中 zhangsan / hetong），整词没结果再按音节切分（yusuanbiao）
+    for expression in (py_expr(q), fallback_expr(q)):
+        if not expression:
+            continue
+        rows, total = _py_run(conn, expression, where, params, size)
+        if total:
+            return rows, total, expression
+    return [], 0, ""
+
+
+def _py_run(conn, expression, where, params, size):
+    where_full = "WHERE py_fts MATCH ?" + (" AND " + where if where else "")
+    args = [expression, *params]
+    try:
+        total = conn.execute(
+            f"SELECT COUNT(*) AS c FROM py_fts JOIN files f ON f.id = py_fts.rowid {where_full}",
+            args,
+        ).fetchone()["c"]
+        if not total:
+            return [], 0
+        rows = conn.execute(
+            f"SELECT f.*, bm25(py_fts) AS pyrank FROM py_fts JOIN files f ON f.id = py_fts.rowid "
+            f"{where_full} ORDER BY pyrank, f.mtime DESC LIMIT ?",
+            [*args, size],
+        ).fetchall()
+        return rows, total
+    except sqlite3.OperationalError:
+        return [], 0
+
+
 def _snippet(body: str, q: str, width: int = 60) -> str:
     if not body:
         return ""
@@ -599,6 +711,18 @@ def _rows_to_items(conn, rows, q: str = "") -> list[dict]:
                     "tags": found["tags"] or "",
                     "note": found["note"] or "",
                 }
+        except sqlite3.OperationalError:
+            pass
+
+    archive_counts: dict[int, int] = {}
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        try:
+            for found in conn.execute(
+                f"SELECT file_id, COUNT(*) AS c FROM archive_entry WHERE file_id IN ({marks}) GROUP BY file_id",
+                chunk,
+            ):
+                archive_counts[int(found["file_id"])] = int(found["c"])
         except sqlite3.OperationalError:
             pass
 
@@ -664,6 +788,9 @@ def _rows_to_items(conn, rows, q: str = "") -> list[dict]:
                 "ym": row["ym"],
                 "conv": conv,
                 "conv_label": conv_label,
+                "sender": str(row["sender"] or "") if "sender" in keys else "",
+                "pinyin_hit": "pyrank" in keys,
+                "archive_count": archive_counts.get(file_id, 0),
                 "state": file_state,
                 "alive": file_state != "missing",
                 "has_text": bool(row["text_len"]),
@@ -699,6 +826,18 @@ def get_file(file_id: int) -> dict | None:
             item["media_state"] = media["state"]
             item["width"] = media["width"]
             item["height"] = media["height"]
+        try:
+            rows = conn.execute(
+                "SELECT entry, size FROM archive_entry WHERE file_id=? ORDER BY entry LIMIT 500",
+                (file_id,),
+            ).fetchall()
+            item["archive"] = [{"entry": row["entry"], "size": int(row["size"] or 0)} for row in rows]
+            item["archive_total"] = conn.execute(
+                "SELECT COUNT(*) AS c FROM archive_entry WHERE file_id=?", (file_id,)
+            ).fetchone()["c"]
+        except sqlite3.OperationalError:
+            item["archive"] = []
+            item["archive_total"] = 0
         return item
     finally:
         conn.close()
@@ -802,6 +941,8 @@ def remove_files(ids: list[int]) -> None:
         conn.execute(f"DELETE FROM texts WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM media WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM py_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM archive_entry WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM file_msg WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM docsim WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
@@ -818,6 +959,8 @@ def detach_files(ids: list[int]) -> None:
     try:
         marks = ",".join("?" for _ in ids)
         conn.execute(f"DELETE FROM file_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM py_fts WHERE rowid IN ({marks})", ids)
+        conn.execute(f"DELETE FROM archive_entry WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM file_msg WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM docsim WHERE file_id IN ({marks})", ids)
         conn.execute(f"DELETE FROM files WHERE id IN ({marks})", ids)
@@ -864,10 +1007,7 @@ def insert_file_snapshot(snapshot: dict, path: str) -> int | None:
                     continue
         body_row = conn.execute("SELECT body FROM texts WHERE file_id=?", (new_id,)).fetchone()
         body = str(body_row["body"]) if body_row else ""
-        conn.execute(
-            "INSERT OR REPLACE INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
-            (new_id, str(snapshot.get("name") or ""), body),
-        )
+        _write_fts(conn, new_id, str(snapshot.get("name") or ""), body)
         conn.commit()
         return new_id
     finally:
@@ -1439,14 +1579,7 @@ def upsert_text(file_id: int, body: str, state: str = "ok") -> None:
         row = conn.execute("SELECT name FROM files WHERE id=?", (int(file_id),)).fetchone()
         media = conn.execute("SELECT ocr_text FROM media WHERE file_id=?", (int(file_id),)).fetchone()
         if row:
-            from .text import tokens_text
-
-            combined = body + "\n" + (media["ocr_text"] if media else "")
-            conn.execute("DELETE FROM file_fts WHERE rowid=?", (int(file_id),))
-            conn.execute(
-                "INSERT INTO file_fts(rowid, name_txt, body_txt) VALUES(?,?,?)",
-                (int(file_id), tokens_text(row["name"]), tokens_text(combined[:120000])),
-            )
+            _write_fts(conn, int(file_id), row["name"], body, (media["ocr_text"] if media else "") or "")
         conn.commit()
     finally:
         conn.close()

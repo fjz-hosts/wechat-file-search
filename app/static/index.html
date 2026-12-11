@@ -192,7 +192,7 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       </div>
 
       <div class="search-hint muted">
-        支持直接写条件：<code>type:pdf</code> <code>size:&gt;50M</code> <code>after:2025-01</code> <code>会话:张三</code> <code>标签:合同</code>，可以和关键词一起用
+        支持直接写条件：<code>type:pdf</code> <code>size:&gt;50M</code> <code>after:2025-01</code> <code>会话:张三</code> <code>人:李老师</code> <code>标签:合同</code>；文件名也能打拼音或首字母，例如 <code>hetong</code>、<code>zs</code>
       </div>
 
       <div class="conv-facets" id="convFacets" hidden></div>
@@ -853,6 +853,13 @@ window.addEventListener('unhandledrejection', (e) => { document.title = 'REJ: ' 
       <button class="link-btn" id="detailFullText" hidden>查看全文</button>
     </div>
     <div class="excerpt" id="detailExcerpt">—</div>
+  </div>
+  <div class="detail-section" id="detailArchiveSection" hidden>
+    <div class="detail-section-head">
+      <h3>压缩包内容</h3>
+      <span class="muted" id="detailArchiveCount"></span>
+    </div>
+    <div class="mini-list" id="detailArchive"></div>
   </div>
   <div class="detail-section" id="detailMsgSection" hidden>
     <h3>来源消息</h3>
