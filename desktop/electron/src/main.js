@@ -15,6 +15,7 @@ const { Backend } = require('./backend')
 const { CloudService } = require('./cloud')
 const { apiBase } = require('./api-config')
 const { UpdateManager } = require('./updater')
+const { repairShortcuts } = require('./shortcut-repair')
 
 // appId 保持不变，安装包 GUID 才能沿用上次安装位置，静默更新不重新问目录
 const APP_ID = 'com.fjz.weseek'
@@ -582,6 +583,12 @@ if (!gotLock) {
   })
 
   app.whenReady().then(() => {
+    // 上次升级若被打断，开始菜单链接可能仍指着旧路径，先修再启动
+    try {
+      repairShortcuts(log)
+    } catch {
+      /* 快捷方式修不了也不能挡住启动 */
+    }
     registerIpc()
     registerQuickSearch()
     createTray()
