@@ -43,6 +43,13 @@ DOC_EXTS = {".doc", ".docx", ".wps"}
 SHEET_EXTS = {".xls", ".xlsx", ".et"}
 SLIDE_EXTS = {".ppt", ".pptx", ".dps"}
 PPT_TEXT_RECORDS = {0x0FA0: "utf16", 0x0FA8: "bytes"}
+# PPT 母版 / 空占位符的提示语：这些不是正文，抽进来只会把正文淹没
+_PLACEHOLDER_RES = (
+    re.compile(r"^单击此处(?:编辑|添加)"),
+    re.compile(r"^click to (?:edit|add)", re.I),
+    re.compile(r"^(?:第?[一二三四五六七八九十]级|level\s*\d+)$", re.I),
+    re.compile(r"^[*•·▪◆■□○●\-\s]+$"),
+)
 # Word / PPT 正文里的控制字符：保留换行与制表，其余一律清掉
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -419,6 +426,21 @@ def _xls_text(path: Path) -> str:
     return "\n".join(chunks)
 
 
+def _is_placeholder(line: str) -> bool:
+    return any(pattern.match(line) for pattern in _PLACEHOLDER_RES)
+
+
+def _strip_placeholders(text: str) -> str:
+    """逐行丢掉母版提示语、层级名与纯项目符号，只留真正的正文。"""
+    kept = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or _is_placeholder(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _ppt_records(data: bytes) -> str:
     """PowerPoint 二进制：递归走记录树，取 TextCharsAtom / TextBytesAtom。"""
     chunks: list[str] = []
@@ -447,6 +469,7 @@ def _ppt_records(data: bytes) -> str:
                     else:
                         text = _decode_legacy(raw)
                     text = _CTRL_RE.sub("", text).replace("\r", "\n").strip()
+                    text = _strip_placeholders(text)
                     if text:
                         chunks.append(text)
                         total += len(text)
