@@ -356,7 +356,7 @@ class ScanJob:
                 )
             db._write_fts(conn, file_id, meta["name"], body)
 
-        if state == "ok" and body:
+        if body and state in {"ok", "partial", "conv"}:
             self._bump("text_ok")
         elif meta["category"] == "文档":
             self._bump("text_skipped")

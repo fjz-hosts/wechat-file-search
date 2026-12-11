@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 SERVER_NAME = "chatseek"
 APP_NAME = "ChatSeek"
 REPO = "fjz-hosts/wechat-file-search"
@@ -1577,7 +1577,10 @@ class Tools:
         if not cfg.get("allow_key_extract"):
             return {"ok": False, "message": "配置禁用了密钥提取（allow_key_extract=false）。请用户在 ChatSeek 界面里手动操作。"}
         self.backend.ensure()
-        if (args.get("platform") or "wechat") == "qq":
+        platform = args.get("platform") or "wechat"
+        if platform == "wecom":
+            return {"ok": False, "message": "企业微信的图片是普通格式，不需要解密密钥。"}
+        if platform == "qq":
             return self.backend.request("/api/qq/key/extract", body={}, timeout=300)
         return self.backend.request("/api/key/extract", body={}, timeout=300)
 
@@ -1813,15 +1816,15 @@ def tool_definitions() -> list[dict]:
         },
         {
             "name": "chatseek_roots",
-            "description": "查看已探测 / 手动添加的微信、QQ 数据目录，以及各目录已索引数量。",
+            "description": "查看已探测 / 手动添加的微信、QQ、企业微信数据目录，以及各目录已索引数量。",
             "inputSchema": schema({}),
             "annotations": {"readOnlyHint": True},
         },
         {
             "name": "chatseek_platform",
-            "description": "切换当前平台（wechat / qq）。这是全局设置，会同时改变 ChatSeek 界面正在查看的平台；两个平台的索引互相隔离。",
+            "description": "切换当前平台（wechat / qq / wecom）。这是全局设置，会同时改变 ChatSeek 界面正在查看的平台；三个平台的索引互相隔离。",
             "inputSchema": schema(
-                {"platform": {"type": "string", "enum": ["wechat", "qq"]}},
+                {"platform": {"type": "string", "enum": ["wechat", "qq", "wecom"]}},
                 ["platform"],
             ),
             "annotations": {"readOnlyHint": False},

@@ -1,7 +1,26 @@
 # 更新日志
 
-ChatSeek（原 WeSeek）全部版本的更新记录，从第一个版本 v1.0.0 到当前 v2.8.0。
+ChatSeek（原 WeSeek）全部版本的更新记录，从第一个版本 v1.0.0 到当前 v3.0.0。
 应用内「更新日志」读取的是 `app/changelog.json`，两者内容保持一致；发版时两份都要更新。
+
+## v3.0.0 · 2026-12-11
+
+**老版本文档正文 · 企业微信**
+
+- 老版本文档也能搜正文：`.doc`、`.xls`、`.ppt` 以及 WPS 的 `.wps` / `.et` / `.dps`，不再只有 OOXML 才抽得出来。
+- 判定先看文件头：`PK..` 按 OOXML 走（WPS 新版另存的就是 OOXML），`D0 CF 11 E0` 按 OLE 复合文档分派到 Word / Excel / PowerPoint 三条解析路径；扩展名只在分派时参考。
+- `.doc` 按 FIB + 分片表还原正文，压缩单字节与 UTF-16 混排都能读，表格文字也能进来；分片表损坏时退回按 `fcMin..fcMac` 直取。
+- `.xls` 用 `xlrd` 读 BIFF，数字按原样输出（整数值不带 `.0`）；`.ppt` 递归走记录树取 `TextCharsAtom` / `TextBytesAtom`。
+- 解析质量写进索引：`ok` 原生、`partial` 记录流或老格式兜底、`conv` 本机 LibreOffice 转换；详情页会标出来，提示要不要核对原文件。
+- 装了 LibreOffice 才走转换兜底（`soffice --convert-to txt`），没装自动跳过；新增依赖只有 `olefile` 与 `xlrd`，纯 Python，打包增量不到 1 MB。
+- 抽不到正文时一律「空正文 + 明确状态」，不抛异常、不中断扫描；超过 40MB 的文档照旧跳过正文。
+- 新增企业微信平台：探测 `Documents\WXWork`、`%APPDATA%\Tencent\WXWork`、`%LOCALAPPDATA%\Tencent\WXWork` 与各盘符 `WXWork`，一个根目录下按企业 ID（corpid）分多家企业。
+- 企业微信只枚举 `Cache\File` / `Image` / `Video` / `Voice`，保留原文件名；`Data` 加密聊天库、`Emotion` 表情、头像与日志目录不读。
+- 平台切换变成三选一（微信 / QQ / 企微），三个平台索引互相隔离；企微图片按普通图片直接读，不需要密钥；聊天页明确写「本期不读聊天库」。
+- MCP 与技能同步到 `1.8.0`：`chatseek_platform` 平台枚举加入 `wecom`，`chatseek_extract_key` 对企业微信直接说明无需密钥，工具描述与平台话术一并更新。
+- README 补企业微信合规提示：企业设备上的缓存可能属于企业资产，本工具只读本机缓存，不代表有权查看或外发。
+
+---
 
 ## v2.8.0 · 2026-12-11
 

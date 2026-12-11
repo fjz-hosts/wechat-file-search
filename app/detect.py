@@ -19,7 +19,7 @@ import string
 from pathlib import Path
 from typing import Iterable
 
-from . import platforms, qq, settings
+from . import platforms, qq, settings, wecom
 
 ROOT_NAMES = ("xwechat_files", "WeChat Files")
 _XWECHAT_CONFIG = Path(os.environ.get("APPDATA", "")) / "Tencent" / "xwechat" / "config"
@@ -100,8 +100,11 @@ def _documents_dirs() -> list[Path]:
 
 def normalize_root(path: str | Path, platform: str = "wechat") -> Path | None:
     """把用户选的任意层级路径归一成真正的数据根目录。"""
-    if platforms.normalize(platform) == "qq":
+    key = platforms.normalize(platform)
+    if key == "qq":
         return qq.normalize_root(path)
+    if key == "wecom":
+        return wecom.normalize_root(path)
     try:
         p = Path(str(path)).expanduser()
         if not p.exists():
@@ -133,8 +136,11 @@ def _version_of(root: Path) -> str:
 
 def accounts_of(root: Path, platform: str = "wechat") -> list[str]:
     """根目录下的账号目录。"""
-    if platforms.normalize(platform) == "qq":
+    key = platforms.normalize(platform)
+    if key == "qq":
         return qq.accounts_of(root)
+    if key == "wecom":
+        return wecom.accounts_of(root)
     result = []
     try:
         for entry in os.scandir(root):
@@ -165,6 +171,8 @@ def discover(platform: str | None = None) -> list[dict]:
     manual = {_norm(p) for p in settings.manual_dirs(key)}
     if key == "qq":
         return qq.discover(settings.manual_dirs(key))
+    if key == "wecom":
+        return wecom.discover(settings.manual_dirs(key))
 
     seen: dict[str, dict] = {}
 
@@ -221,6 +229,9 @@ def iter_files(root: Path, account: str, version: str, platform: str = "wechat")
     if platforms.normalize(platform) == "qq":
         yield from qq.iter_files(root, account, version)
         return
+    if platforms.normalize(platform) == "wecom":
+        yield from wecom.iter_files(root, account, version)
+        return
     base = root / account
     if version == "4.x":
         yield from _walk_4x(base, root, account)
@@ -249,6 +260,7 @@ _SKIP_DIRS = {
 
 _DOC_EXT = {
     ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".pdf",
+    ".wps", ".et", ".dps",
     ".txt", ".md", ".html", ".htm", ".py", ".csv", ".json", ".log", ".rtf",
 }
 _IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".dat"}

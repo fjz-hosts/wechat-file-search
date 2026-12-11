@@ -65,6 +65,8 @@ ChatSeek 是一个**纯本地、只读**的聊天附件检索工具：同时支�
 | 原文件直发 | ✅ | ✅ | AI 可调用 `chatseek_send_file` 把原图 / 原文件作为附件交付，不需要二次确认 |
 | 自动更新 | ✅ | ✅ | 静默下载、环形进度、完成后只弹一次对话框 |
 
+> 企业微信（v3.0 起）：扫描、检索、预览、去重、清理、OCR 与 MCP 全部可用，索引与微信 / QQ 相互隔离；**聊天库本期不读**，图片按普通格式直接读，不需要密钥。目录差异见下文「企业微信的目录覆盖」。
+
 ## 外部集成（MCP / Skill）
 
 有两种方式，任选其一：
@@ -102,6 +104,20 @@ powershell -ExecutionPolicy Bypass -File .\register.ps1
 2. 软件会关闭并重新打开 QQ，用内置的 `QQBackup/qq-win-db-key` 脚本读取本机 16 位密钥；如果弹出 QQ 登录窗口，请先扫码或输入密码；
 3. 取到密钥后会自动保存并重新打开 QQ，去「聊天记录」页即可看单聊/群聊；
 4. 也可以手动粘贴外部工具提取的密钥。QQ 关闭后可看已解密的历史，新消息需要 QQ 运行后点「重新读取」。
+
+### 企业微信的目录覆盖
+
+- 根目录：`<用户目录>\Documents\WXWork`（默认）、`%APPDATA%\Tencent\WXWork`、`%LOCALAPPDATA%\Tencent\WXWork`、各盘符根下的 `WXWork`；也支持手动添加。
+- 一个 `WXWork` 下按 `<企业 ID>`（corpid）分多家企业，切到「企微」后可在概览里看到每个企业的索引量。
+- 只枚举 `Cache\File`（收到的文件，保留原文件名）、`Cache\Image`、`Cache\Video`、`Cache\Voice`；`Data`（加密聊天库）、`Emotion`（表情）、头像与日志目录一律不读。
+- **合规提示**：企业设备上的聊天缓存可能属于企业资产。本工具只读本机缓存，不代表你有权查看或外发这些内容；需要收紧时把隐私模式切到 `metadata`，只回文件名与元数据。
+
+### 老版本文档正文（v3.0 起）
+
+- 除 `.docx/.xlsx/.pptx/.pdf` 外，现在能抽 `.doc`、`.xls`、`.ppt` 以及 WPS 的 `.wps/.et/.dps` 正文。
+- 判定先看魔数：`PK..` 按 OOXML 处理（WPS 新版另存的 `.wps/.et/.dps` 实际就是 OOXML），`D0 CF 11 E0` 按 OLE 复合文档分派到 Word 分片表 / Excel BIFF / PowerPoint 记录流。
+- 解析质量分三档：`ok`（原生解析）、`partial`（PPT 记录流或老 Word 兜底，文字可能有个别缺漏）、`conv`（本机装了 LibreOffice，转换后抽取）；详情页会直接标出来，方便判断要不要核对原文件。
+- 依赖 `olefile` 与 `xlrd`（均为纯 Python，合计不到 1 MB）；没安装时对应格式自动跳过，不会影响扫描。
 
 > 内置脚本来自 `QQBackup/qq-win-db-key`，按“非商用开源协议”原样分发，许可证与作者信息在 `app/tools/qqkey/`；仅限个人非商业使用，商用或对外分发前请先取得原作者书面许可。ChatSeek 只读解密到临时目录，不修改 QQ 数据库；密钥只存本机 `config.json`，不上传。QQ 大版本升级后旧密钥可能失效，需要重新提取。
 
@@ -208,11 +224,12 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 
 ## 隐私边界
 
-- 只读访问微信 / QQ 目录，不修改、不移动、不删除任何原始文件；
+- 只读访问微信 / QQ / 企业微信目录，不修改、不移动、不删除任何原始文件；
 - 默认不上传任何本地内容。联网只发生在「检查更新」，以及可选的数据后台（账号/反馈/匿名统计）；
 - 索引、缓存、发件箱、解密临时文件、日志都在安装目录的 `data/`（开发时是仓库 `data/`），不写系统盘；删掉后重建即可；
 - 不上传原始文件、聊天库到应用服务器；微信图片解密只在内存/临时目录进行，不注入、不修改微信进程。AI 需要原文件时只在本机准备副本并交给当前用户。
 - QQ 聊天密钥只存在数据目录的 `config.json`，解密与 OCR 的临时文件写 `data/temp/`；不修改 QQ 数据库，不上传密钥。
+- 企业微信只读 `Cache` 下的文件 / 图片 / 视频 / 语音，不读 `Data` 聊天库、不读企业通讯录、不导出组织架构。
 - 开发约定：新增任何本地文件（缓存、临时文件、导出、日志、状态）都必须用 `app/paths.py` 的 `home_dir()` / `temp_dir()` / `cache_dir()` 取路径，不要再写 `%APPDATA%`、`%LOCALAPPDATA%` 或 `%TEMP%`。
 
 ![设置](docs/screenshots/settings.jpg)
@@ -234,6 +251,9 @@ powershell -ExecutionPolicy Bypass -File desktop\release.ps1 -Version 2.0.1
 - 压缩包只索引 zip 的文件名（最多 5000 条），不解压、不读包内正文；rar / 7z 暂不支持。
 - 语义检索需要单独下载 `bge-small-zh-v1.5` 量化模型（约 23 MB，走 hf-mirror），模型不进安装包；首次启用时保持联网，失败可重试。向量只在本机计算，文档只取前 600 字，长报告尾部可能覆盖不到。
 - `Alt+Space` 全局速查仅在 Electron 桌面端生效；若被系统或其它软件占用，会自动退到 `Ctrl+Shift+Space`，都失败时仍可从托盘「查文件」进入。
+- 老版本 `.doc/.ppt` 是二进制格式：`.doc` 按 FIB + 分片表还原，正常文档很准；`.ppt` 从记录流取文字，母版占位符可能一起进来，详情标「解析质量一般」。
+- 企业微信聊天库（SQLCipher）本期不解析；图片是否加密随版本不同，加密时只索引元数据、不承诺预览。
+- CAJ / OFD 正文仍未支持（v3.0 只做老版 Office / WPS 与企业微信），后续按真实样本统计再决定。
 
 ## 开源协议
 

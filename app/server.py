@@ -940,17 +940,27 @@ class Api:
     def key_status(self) -> dict:
         conf = settings.load()
         key = str(conf.get("image_key") or "")
-        not_needed = settings.current_platform() == "qq"
+        platform = settings.current_platform()
+        not_needed = platform in ("qq", "wecom")
+        if platform == "wecom":
+            masked = "企业微信图片按普通图片读取，无需密钥"
+        elif not_needed:
+            masked = "QQ 图片无需密钥"
+        else:
+            masked = f"{key[:4]}…{key[-4:]}" if len(key) == 32 else ""
         return {
             "ok": True,
             "has_key": len(key) == 32 or not_needed,
             "not_needed": not_needed,
-            "masked": "QQ 图片无需密钥" if not_needed else (f"{key[:4]}…{key[-4:]}" if len(key) == 32 else ""),
+            "masked": masked,
             "ocr": bool(conf.get("ocr_enabled")),
         }
 
     def key_extract(self) -> dict:
-        if settings.current_platform() == "qq":
+        platform = settings.current_platform()
+        if platform == "wecom":
+            return {"ok": False, "message": "企业微信的图片是普通格式，不需要解密密钥；切回微信后再提取"}
+        if platform == "qq":
             return {"ok": False, "message": "QQ 的图片是普通格式，不需要解密密钥；切回微信后再提取"}
         # 4.x：先让聊天组件用 cfgDword + wxid 确定性派生，秒级完成，不需要先看图
         quick = imagecrypt.detect_key_via_chat()
@@ -987,7 +997,10 @@ class Api:
         )
 
     def set_key(self, body: dict) -> dict:
-        if settings.current_platform() == "qq":
+        platform = settings.current_platform()
+        if platform == "wecom":
+            return {"ok": False, "message": "企业微信图片无需密钥，此设置仅对微信生效"}
+        if platform == "qq":
             return {"ok": False, "message": "QQ 图片无需密钥，此设置仅对微信生效"}
         key = str(body.get("key") or "").strip().replace(" ", "")
         if len(key) != 32 or any(c not in "0123456789abcdefABCDEF" for c in key):

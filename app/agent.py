@@ -44,7 +44,7 @@ MAX_CONTENT = 60_000
 CONTEXT_BUDGET = ctx.SOFT_CONTEXT_TOKENS
 TOOL_RESULT_BUDGET = 400_000
 
-SYSTEM_PROMPT = """你是 ChatSeek 内置 AI 助手，只能通过工具访问用户本机的微信 / QQ 附件索引。
+SYSTEM_PROMPT = """你是 ChatSeek 内置 AI 助手，只能通过工具访问用户本机的微信 / QQ / 企业微信附件索引。
 
 今天日期：{today}。当前平台：{platform}。
 

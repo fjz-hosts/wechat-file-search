@@ -534,7 +534,10 @@ async function submitFeedback() {
 /* ------------------------------------------------------------------ 路由 */
 function platformName(platform = state.platform) {
   const meta = state.platforms[platform]
-  return (meta && meta.name) || (platform === 'qq' ? 'QQ' : '微信')
+  if (meta && meta.name) return meta.name
+  if (platform === 'qq') return 'QQ'
+  if (platform === 'wecom') return '企业微信'
+  return '微信'
 }
 
 function renderPlatform() {
@@ -551,24 +554,29 @@ function renderPlatform() {
     rootHelp.textContent =
       state.platform === 'qq'
         ? '按「手动添加 → 文档目录 → 各盘符」自动探测 Tencent Files，可添加多个 QQ 数据目录、多个账号。'
-        : '按「手动添加 → 微信配置 → 文档目录 → 各盘符」的顺序自动探测，可添加多个目录、多个账号。'
+        : state.platform === 'wecom'
+          ? '按「手动添加 → 文档目录 → 企业微信配置 → 各盘符」自动探测 WXWork，其下按企业 ID 分目录，可添加多个企业。'
+          : '按「手动添加 → 微信配置 → 文档目录 → 各盘符」的顺序自动探测，可添加多个目录、多个账号。'
   }
   const keyRows = [$('#wechatKeyRow1'), $('#wechatKeyRow2')]
   keyRows.forEach((row) => {
-    if (row) row.hidden = state.platform === 'qq'
+    if (row) row.hidden = state.platform === 'qq' || state.platform === 'wecom'
   })
   const qqPanel = $('#qqChatPanel')
   if (qqPanel) qqPanel.hidden = state.platform !== 'qq'
   const mediaDesc = $('#enrichStatus')
-  if (mediaDesc && state.platform === 'qq' && !mediaDesc.dataset.busy) {
-    mediaDesc.textContent = '生成 QQ 图片缩略图与 OCR 文字；QQ 图片无需解密'
+  if (mediaDesc && !mediaDesc.dataset.busy) {
+    if (state.platform === 'qq') mediaDesc.textContent = '生成 QQ 图片缩略图与 OCR 文字；QQ 图片无需解密'
+    if (state.platform === 'wecom') mediaDesc.textContent = '生成企业微信图片缩略图与 OCR 文字；图片按普通格式读取'
   }
   const placeholder = $('#globalSearch')
   if (placeholder) {
     placeholder.placeholder =
       state.platform === 'qq'
         ? '搜索 QQ 文件名或文件正文，例如：实验报告、成绩单'
-        : '搜索文件名或文件正文，例如：座位表、闭环控制'
+        : state.platform === 'wecom'
+          ? '搜索企业微信文件名或文件正文，例如：周报、报价单'
+          : '搜索文件名或文件正文，例如：座位表、闭环控制'
   }
 }
 
@@ -1167,8 +1175,13 @@ async function openDetail(id) {
       docBox.hidden = false
       docBox.innerHTML = `<iframe src="/api/file/raw?id=${data.id}&inline=1${token}#toolbar=1" title="PDF 预览"></iframe>`
     } else if (data.category === '文档' && data.alive !== false) {
+      const extra = data.text_state === 'partial'
+        ? '老版本二进制格式按正文流解析，文字可能有个别缺漏，建议核对原文件。'
+        : data.text_state === 'conv'
+          ? '这份正文由本机 Office 转换后抽取，排版可能与原文件不同。'
+          : ''
       docBox.hidden = false
-      docBox.innerHTML = `<div class="doc-fallback">${data.has_text ? `已抽取 ${fmtNum(data.body ? data.body.length : 0)} 字正文，可以在下方「正文摘录」点「查看全文」直接读，不用打开外部程序。` : '这份文档暂时没有可预览的正文，可以点「打开」用系统默认程序查看。'}</div>`
+      docBox.innerHTML = `<div class="doc-fallback">${data.has_text ? `已抽取 ${fmtNum(data.body ? data.body.length : 0)} 字正文，可以在下方「正文摘录」点「查看全文」直接读，不用打开外部程序。${extra}` : '这份文档暂时没有可预览的正文，可以点「打开」用系统默认程序查看。'}</div>`
     }
   }
   state.detailBody = data.body || data.ocr_text || ''
@@ -1178,13 +1191,18 @@ async function openDetail(id) {
     fullBtnSlot.textContent = '查看全文'
   }
 
+  const textNote = data.text_state === 'partial'
+    ? '（老版本格式，解析质量一般）'
+    : data.text_state === 'conv'
+      ? '（本机转换后抽取）'
+      : ''
   const rows = [
     ['类型', `${data.category}${data.ext ? ` · ${data.ext.toUpperCase()}` : ''}`],
     ['大小', fmtSize(data.size)],
     ['时间', data.mtime_text || '未知'],
     ['归档', data.ym || '—'],
     ['账号', accountLabel(data.account)],
-    ['正文', data.has_text ? `已索引 ${fmtNum(data.body ? data.body.length : 0)} 字` : '未抽取正文'],
+    ['正文', data.has_text ? `已索引 ${fmtNum(data.body ? data.body.length : 0)} 字${textNote}` : '未抽取正文'],
   ]
   if (data.category === '图片' && data.width && data.height) {
     rows.push(['尺寸', `${data.width} × ${data.height}`])
@@ -1771,11 +1789,13 @@ function renderMediaStatus(data) {
   const keyStatus = $('#keyStatus')
   if (keyStatus) {
     keyStatus.textContent =
-      state.platform === 'qq' || key.not_needed
-        ? 'QQ 的图片是普通图片，直接读取，不需要解密密钥'
-        : key.has_key
-          ? `已获取密钥（${key.masked}），新图片会自动解密`
-          : '程序已在后台自动尝试，你只要在微信里正常点开图片即可，不用点按钮；急用可点「立即重试」'
+      state.platform === 'wecom'
+        ? '企业微信的图片是普通图片，直接读取，不需要解密密钥'
+        : state.platform === 'qq' || key.not_needed
+          ? 'QQ 的图片是普通图片，直接读取，不需要解密密钥'
+          : key.has_key
+            ? `已获取密钥（${key.masked}），新图片会自动解密`
+            : '程序已在后台自动尝试，你只要在微信里正常点开图片即可，不用点按钮；急用可点「立即重试」'
   }
   const enrich = data.enrich || {}
   const enrichStatus = $('#enrichStatus')
@@ -1785,7 +1805,9 @@ function renderMediaStatus(data) {
       ? enrich.message || `正在识别 ${enrich.done || 0}/${enrich.total || 0}`
       : state.platform === 'qq'
         ? '生成 QQ 图片缩略图与 OCR 文字；QQ 图片无需解密'
-        : enrich.message || '解密图片、生成缩略图与视频封面'
+        : state.platform === 'wecom'
+          ? '生成企业微信图片缩略图与 OCR 文字；图片按普通格式读取'
+          : enrich.message || '解密图片、生成缩略图与视频封面'
   }
 }
 
@@ -1899,6 +1921,16 @@ async function loadChat(force = false) {
   pollChatIndex()
   const notice = $('#chatNotice')
   const layout = $('.chat-layout')
+  if (state.platform === 'wecom') {
+    $('#chatSub').textContent = '企业微信本期只读附件；聊天库不在本期范围'
+    if (notice) {
+      notice.hidden = false
+      notice.innerHTML = `<span class="notice-icon">${icon('i-alert')}</span><div><strong>企业微信只做附件索引</strong>${esc(data.message || '')}${data.hint ? `<br>${esc(data.hint)}` : ''}<div class="notice-cond">文件、图片、视频与语音的检索、预览、清理照常可用；聊天记录留到后续版本。</div></div>`
+    }
+    if (layout) layout.classList.add('is-locked')
+    renderChatSessions()
+    return
+  }
   if (state.platform === 'qq') {
     const account = data.account || ''
     if (data.ok) {
@@ -2222,13 +2254,13 @@ const ASSISTANT_LEGACY_STORE = 'chatseek.assistant.v1'
 let assistantRun = 0
 let assistantSeq = 0
 
-/** 助手对话按平台分开存：微信聊微信的文件，QQ 聊 QQ 的文件，互不串线 */
+/** 助手对话按平台分开存：微信聊微信的文件，QQ 聊 QQ 的，企微聊企微的，互不串线 */
 function assistantStoreKey(platform = state.platform) {
-  return `${ASSISTANT_STORE}.${platform === 'qq' ? 'qq' : 'wechat'}`
+  return `${ASSISTANT_STORE}.${platform || 'wechat'}`
 }
 
 function assistantLegacyKey(platform = state.platform) {
-  return `${ASSISTANT_LEGACY_STORE}.${platform === 'qq' ? 'qq' : 'wechat'}`
+  return `${ASSISTANT_LEGACY_STORE}.${platform || 'wechat'}`
 }
 
 function assistantNewId() {
@@ -2297,7 +2329,7 @@ function assistantMigrateLegacy(platform = state.platform) {
     let rawText = localStorage.getItem(assistantLegacyKey(platform)) || ''
     localStorage.removeItem(assistantLegacyKey(platform))
     // 最早的一版只有一份不带平台后缀的记录，默认归到微信
-    if (!rawText && platform !== 'qq') {
+    if (!rawText && platform === 'wechat') {
       rawText = localStorage.getItem(ASSISTANT_LEGACY_STORE) || ''
       localStorage.removeItem(ASSISTANT_LEGACY_STORE)
     }

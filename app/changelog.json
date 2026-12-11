@@ -3,10 +3,30 @@
   "updated": "2026-12-11",
   "versions": [
     {
+      "version": "3.0.0",
+      "date": "2026-12-11",
+      "title": "老版本文档正文 · 企业微信",
+      "current": true,
+      "items": [
+        "老版本文档也能搜正文：`.doc`、`.xls`、`.ppt` 以及 WPS 的 `.wps` / `.et` / `.dps`，不再只有 OOXML 才抽得出来",
+        "判定先看文件头：`PK..` 按 OOXML 走（WPS 新版另存的就是 OOXML），`D0 CF 11 E0` 按 OLE 复合文档分派到 Word / Excel / PowerPoint 三条解析路径",
+        "`.doc` 按 FIB + 分片表还原正文，压缩单字节与 UTF-16 混排都能读，表格里的文字也能进来；分片表坏了退回按 fcMin..fcMac 直取",
+        "`.xls` 用 xlrd 读 BIFF，数字按原样输出；`.ppt` 递归走记录树取 TextCharsAtom / TextBytesAtom，母版占位符可能一并带出",
+        "解析质量分三档写进索引：`ok` 原生、`partial` 记录流或老格式兜底、`conv` 本机 LibreOffice 转换；详情页直接标出，提示是否要核对原文件",
+        "装了 LibreOffice 才走转换兜底，没装自动跳过；新增依赖只有 olefile 与 xlrd（纯 Python，打包增量不到 1 MB）",
+        "抽不到正文时一律「空正文 + 明确状态」，不抛异常、不中断扫描；超过 40MB 的文档照旧跳过正文",
+        "新增企业微信平台：自动探测 `Documents\\WXWork`、`%APPDATA%\\Tencent\\WXWork`、各盘符 `WXWork`，一个根目录下按企业 ID 分多家企业",
+        "企业微信只枚举 `Cache\\File` / `Image` / `Video` / `Voice`，保留原文件名；`Data` 加密聊天库、`Emotion` 表情、头像与日志不读",
+        "平台切换变成三选一（微信 / QQ / 企微），索引互相隔离；企微图片按普通图片直接读，不需要密钥；聊天页明确写出「本期不读聊天库」",
+        "MCP 与技能升到 1.8.0：`chatseek_platform` 可选 `wecom`，`chatseek_extract_key` 对企业微信直接说明无需密钥，平台话术同步更新",
+        "README 补企业微信合规提示：企业设备上的缓存可能属于企业资产，本工具只读本机缓存，不代表有权查看或外发"
+      ]
+    },
+    {
       "version": "2.8.0",
       "date": "2026-12-11",
       "title": "本地语义检索 · 描述性说法也能找到文件",
-      "current": true,
+      "current": false,
       "items": [
         "新增本地语义检索：不再只认关键词，「上次那个消防改造的方案」这类描述也能找到最接近的文件",
         "用 bge-small-zh-v1.5 量化模型（约 23 MB）在本机算向量，正文与搜索词都不出网；向量存在索引库的 vec 表里",

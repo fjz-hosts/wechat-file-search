@@ -8,6 +8,7 @@ datas = [("app/static", "app/static"), ("app/changelog.json", "app"),
 binaries = []
 hiddenimports = ["pymupdf", "PIL", "PIL.Image", "Crypto", "Crypto.Cipher.AES",
                  "pypinyin", "pypinyin.pinyin_dict",
+                 "olefile", "xlrd",
                  "numpy", "onnxruntime", "onnxruntime.capi", "tokenizers",
                  "wechatauto", "wechatauto.db", "uiautomation", "comtypes", "comtypes.client",
                  "av", "websocket"]
@@ -20,6 +21,10 @@ for pkg in ("winrt", "winrt.windows.media.ocr", "winrt.windows.graphics.imaging"
         pass
 try:
     hiddenimports += collect_submodules("websocket")
+except Exception:
+    pass
+try:
+    hiddenimports += collect_submodules("xlrd")
 except Exception:
     pass
 

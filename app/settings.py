@@ -14,12 +14,14 @@ from .paths import config_file
 _LOCK = threading.RLock()
 
 DEFAULTS: dict[str, Any] = {
-    # 当前查看的平台：wechat / qq
+    # 当前查看的平台：wechat / qq / wecom
     "platform": "wechat",
     # 微信：用户手动添加的数据目录，优先级最高
     "manual_dirs": [],
     # QQ：用户手动添加的 Tencent Files 目录
     "manual_dirs_qq": [],
+    # 企业微信：用户手动添加的 WXWork 目录
+    "manual_dirs_wecom": [],
     # 自动探测到的目录被用户手动忽略
     "ignored_dirs": [],
     # 是否在启动时自动增量扫描
@@ -126,8 +128,16 @@ def set_platform(value: str) -> str:
     return key
 
 
+_DIRS_KEYS = {
+    "wechat": "manual_dirs",
+    "qq": "manual_dirs_qq",
+    "wecom": "manual_dirs_wecom",
+}
+
+
 def _dirs_key(platform: str | None = None) -> str:
-    return "manual_dirs_qq" if platforms.normalize(platform or current_platform()) == "qq" else "manual_dirs"
+    key = platforms.normalize(platform or current_platform())
+    return _DIRS_KEYS.get(key, "manual_dirs")
 
 
 def manual_dirs(platform: str | None = None) -> list[str]:

@@ -517,10 +517,10 @@ h1 { font-size: 22px; line-height: 1.3; margin: 0; letter-spacing: -.2px; }
 .feedback-status { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #f4f5f5; color: var(--text-3); }
 .feedback-status.replied { background: var(--brand-soft); color: var(--brand-deep); }
 
-/* ---------------- 双平台切换 ---------------- */
+/* ---------------- 三平台切换 ---------------- */
 .platform-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 4px;
   background: #f2f6f3;
@@ -541,7 +541,9 @@ h1 { font-size: 22px; line-height: 1.3; margin: 0; letter-spacing: -.2px; }
 .pf-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .pf-dot.wx { background: #07c160; box-shadow: 0 0 0 3px rgba(7,193,96,.14); }
 .pf-dot.qq { background: #12b7f5; box-shadow: 0 0 0 3px rgba(18,183,245,.14); }
+.pf-dot.wecom { background: #2f7fe0; box-shadow: 0 0 0 3px rgba(47,127,224,.14); }
 .platform-switch button.active[data-platform="qq"] { color: #0a86b8; }
+.platform-switch button.active[data-platform="wecom"] { color: #1f63b8; }
 .platform-switch button.active[data-platform="wechat"] { color: var(--brand-deep); }
 
 .side-foot-links { display: flex; align-items: center; gap: 10px; }

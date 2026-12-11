@@ -63,6 +63,7 @@ _SKIP_DIRS = {
 
 _DOC_EXT = {
     ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".pdf",
+    ".wps", ".et", ".dps",
     ".txt", ".md", ".html", ".htm", ".py", ".csv", ".json", ".log", ".rtf",
     ".zip", ".rar", ".7z", ".tar", ".gz",
 }

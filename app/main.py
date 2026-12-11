@@ -32,7 +32,7 @@ def pick_port(preferred: int = 0) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ChatSeek · 微信 / QQ 聊天附件本地检索工具")
+    parser = argparse.ArgumentParser(description="ChatSeek · 微信 / QQ / 企业微信聊天附件本地检索工具")
     parser.add_argument("--port", type=int, default=int(os.environ.get("WXS_PORT", "0")))
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--version", action="store_true")
