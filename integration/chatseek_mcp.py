@@ -121,7 +121,7 @@ def _registry_installs() -> list[Path]:
                     if not raw:
                         continue
                     candidate = Path(raw)
-                    if candidate.suffix.lower() == ".exe":
+                    if candidate.suffix.lower() in (".exe", ".ico"):
                         candidate = candidate.parent
                         if candidate.name.lower() == "backend":
                             candidate = candidate.parent.parent
@@ -132,11 +132,57 @@ def _registry_installs() -> list[Path]:
     return found
 
 
+def _registry_app_keys() -> list[Path]:
+    """electron-builder 把真实安装目录写在 HKCU\\Software\\<appGuid>\\InstallLocation。
+
+    卸载项里只有 DisplayIcon（<安装目录>\\uninstallerIcon.ico），没有 InstallLocation，
+    光看卸载项会把目录认成那个 .ico 文件。这里按 ShortcutName 认准本产品再取路径。
+    """
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except Exception:
+        return []
+    found: list[Path] = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software")
+    except OSError:
+        return []
+    try:
+        count = winreg.QueryInfoKey(root)[0]
+    except OSError:
+        count = 0
+    for index in range(count):
+        try:
+            sub = winreg.OpenKey(root, winreg.EnumKey(root, index))
+        except OSError:
+            continue
+        try:
+            try:
+                shortcut = str(winreg.QueryValueEx(sub, "ShortcutName")[0]).strip('"')
+            except OSError:
+                continue
+            if shortcut.lower() != "chatseek":
+                continue
+            try:
+                raw = str(winreg.QueryValueEx(sub, "InstallLocation")[0]).strip('"')
+            except OSError:
+                continue
+            if raw:
+                found.append(Path(raw))
+        finally:
+            sub.Close()
+    root.Close()
+    return found
+
+
 def candidate_installs() -> list[Path]:
     out: list[Path] = []
     env_dir = os.environ.get("CHATSEEK_INSTALL_DIR")
     if env_dir:
         out.append(Path(env_dir))
+    out.extend(_registry_app_keys())
     out.extend(_registry_installs())
     out.append(_local_appdata() / "Programs" / APP_NAME)
     for root in _program_files():
