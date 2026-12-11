@@ -65,6 +65,15 @@ def main() -> int:
     except Exception:
         pass
 
+    # 语义模型已下载、但向量索引还没建（或落后）时，后台补齐
+    try:
+        from . import semantic
+
+        if semantic.ready():
+            semantic.start_build()
+    except Exception:
+        pass
+
     if not embedded and not args.no_browser:
         # 浏览器直连也要带 token：接口只认这个进程自己
         token_url = f"{url}/?token={security.current_token()}"

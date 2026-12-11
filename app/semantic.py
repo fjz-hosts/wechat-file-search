@@ -214,11 +214,19 @@ def download() -> dict:
 
 def install() -> dict:
     """一键安装：后台下载模型 → 加载 → 建索引（立即返回，前端轮询状态）。"""
+    if ready():
+        # 模型已经在了：索引没建全就顺手补上，不重复下载
+        info = status()
+        job = info.get("job") or {}
+        if job.get("running"):
+            return {"ok": True, "message": str(job.get("message") or "语义任务进行中")}
+        if int(info.get("indexed") or 0) < int(info.get("total") or 0):
+            start_build(force=False)
+            return {"ok": True, "message": "模型已就绪，正在建立语义索引"}
+        return {"ok": True, "message": "模型已经安装，索引也已建好"}
     with _LOCK:
         if _STATE.get("running"):
             return {"ok": False, "message": "已有语义任务在进行"}
-        if ready():
-            return {"ok": True, "message": "模型已经安装，无需重复下载"}
         _STATE.update(
             running=True, stage="download", done=0, total=0, percent=0,
             message="正在下载语义模型…", started_at=time.time(), finished_at=0.0, error="",
